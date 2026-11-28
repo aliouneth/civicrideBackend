@@ -93,27 +93,43 @@ class DriverController extends Controller
         ]);
     }
 
-    /** Latest recent locations for drivers currently carrying an active ride. */
+    /**
+     * Drivers currently carrying an active ride. Location is optional: a
+     * started ride must appear even when the driver has not shared a GPS fix.
+     */
     public function locations(Request $request)
     {
         abort_unless($request->user()->canDo('drivers.view'), 403);
 
         $tenantId = app('tenant')?->id;
-        $query = DB::table('driver_locations as locations')
-            ->when($tenantId, fn ($q) => $q->where('locations.tenant_id', $tenantId))
-            ->join('driver_profiles as drivers', 'drivers.id', '=', 'locations.driver_profile_id')
-            ->join('users', 'users.id', '=', 'drivers.user_id')
-            ->join('rides', 'rides.id', '=', 'locations.ride_id')
+        $activeStatuses = ['en_route', 'at_pickup', 'transporting', 'at_destination'];
+        $freshLocation = now()->subMinutes(10)->toDateTimeString();
+
+        $query = DB::table('rides')
             ->join('ride_statuses as statuses', 'statuses.id', '=', 'rides.status_id')
-            ->whereIn('statuses.code', ['en_route', 'at_pickup', 'transporting', 'at_destination'])
-            ->where('locations.recorded_at', '>=', now()->subMinutes(10))
+            ->join('ride_assignments as assignments', function ($join): void {
+                $join->on('assignments.ride_id', '=', 'rides.id')
+                    ->whereNull('assignments.unassigned_at');
+            })
+            ->join('driver_profiles as drivers', 'drivers.id', '=', 'assignments.driver_profile_id')
+            ->join('users', 'users.id', '=', 'drivers.user_id')
+            ->leftJoin('driver_locations as locations', function ($join) use ($freshLocation): void {
+                $join->on('locations.driver_profile_id', '=', 'drivers.id')
+                    ->on('locations.ride_id', '=', 'rides.id')
+                    ->where('locations.recorded_at', '>=', $freshLocation);
+            })
+            ->when($tenantId, fn ($q) => $q->where('rides.tenant_id', $tenantId))
+            ->whereIn('statuses.code', $activeStatuses)
             ->select([
                 'drivers.id as driver_id', 'users.name as driver_name', 'rides.id as ride_id',
                 'rides.pickup_address', 'rides.dropoff_address', 'statuses.code as status',
                 'locations.latitude', 'locations.longitude', 'locations.accuracy_meters', 'locations.recorded_at',
             ]);
 
-        $locations = $query->orderByDesc('locations.recorded_at')->get();
+        $locations = $query
+            ->orderByDesc('locations.recorded_at')
+            ->orderByDesc('rides.updated_at')
+            ->get();
 
         return response()->json(['data' => $locations]);
     }

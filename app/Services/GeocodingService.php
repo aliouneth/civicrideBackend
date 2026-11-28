@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Log;
 /**
  * Server-side address lookup. Mapbox is preferred when configured because it
  * is reliable and cheap (100k free requests/month); Nominatim remains a free
- * fallback. Wisconsin fire-number addresses are parsed locally because neither
- * provider understands the E#### / W#### grid system.
+ * fallback. Named destinations that geocode only to a city are refined with
+ * Mapbox Search Box, which still indexes points of interest.
  *
  * A provider outage is not evidence that an address is invalid, so it is
  * cached briefly instead of being remembered as a permanent no-match.
@@ -37,6 +37,9 @@ class GeocodingService
 
     /** Cache sentinel distinguishing outage from a genuine no-match (false). */
     private const UNAVAILABLE = '__geocode_unavailable__';
+
+    /** Bumped when lookup logic changes so stale coordinates are not reused. */
+    private const CACHE_VERSION = 'v2';
 
     /** @var list<string> */
     private const US_STATES = [
@@ -109,29 +112,37 @@ class GeocodingService
 
     /**
      * Address suggestions for the ride form's combobox. Only Mapbox supports
-     * autocomplete; the local Wisconsin parser supplies its own suggestion so
-     * rural grid addresses still appear without a provider request.
+     * autocomplete; coarse city matches are refined with Search Box so named
+     * destinations can be picked before the ride is saved.
      *
      * @return list<array{label: string, lat: float, lng: float}>
      */
     public function suggest(string $query): array
     {
         $query = $this->normalizeQuery($query);
-        if (mb_strlen($query) < 3) {
-            return [];
-        }
-
-        $fireNumberResult = $this->parseWisconsinFireNumber($query);
-        if ($fireNumberResult !== null) {
-            return [['label' => $query, 'lat' => $fireNumberResult['lat'], 'lng' => $fireNumberResult['lng']]];
-        }
-
-        if (! $this->mapboxConfigured()) {
+        if (mb_strlen($query) < 3 || ! $this->mapboxConfigured()) {
             return [];
         }
 
         try {
-            return $this->requestMapbox($this->mapboxParams(true, 5) + ['q' => $query]);
+            $suggestions = $this->requestMapbox($this->mapboxParams(true, 5) + ['q' => $query]);
+            $precise = array_values(array_filter(
+                $suggestions,
+                fn (array $suggestion): bool => $suggestion['type'] === 'address',
+            ));
+            $result = $precise !== [] ? $precise : $this->searchBoxSuggestions($query);
+            if ($result === []) {
+                $result = $suggestions;
+            }
+
+            return array_map(
+                fn (array $suggestion): array => [
+                    'label' => $suggestion['label'],
+                    'lat' => $suggestion['lat'],
+                    'lng' => $suggestion['lng'],
+                ],
+                array_slice($result, 0, 5),
+            );
         } catch (ConnectionException|RequestException $e) {
             Log::warning('Mapbox autocomplete failed', [
                 'query' => $query,
@@ -155,17 +166,6 @@ class GeocodingService
      */
     private function geocodeUncached(string $address): array
     {
-        // Wisconsin grid addresses are parsed locally by both the form and the API.
-        $fireNumberResult = $this->parseWisconsinFireNumber($address);
-        if ($fireNumberResult !== null) {
-            Log::info('Geocoded via Wisconsin fire number', [
-                'input' => $address,
-                'result' => $fireNumberResult,
-            ]);
-
-            return $this->outcome('ok', $fireNumberResult);
-        }
-
         if ($this->mapboxConfigured()) {
             $mapboxOutcome = $this->geocodeMapbox($address);
             if ($mapboxOutcome['status'] === 'ok') {
@@ -202,7 +202,7 @@ class GeocodingService
      */
     private function cacheKey(string $key): string
     {
-        return 'geocode:'.($this->mapboxConfigured() ? 'mapbox' : 'nominatim').':'.md5($key);
+        return 'geocode:'.self::CACHE_VERSION.':'.($this->mapboxConfigured() ? 'mapbox' : 'nominatim').':'.md5($key);
     }
 
     /**
@@ -210,10 +210,10 @@ class GeocodingService
      */
     private function geocodeMapbox(string $address): array
     {
+        $query = $this->normalizeQuery($address);
+
         try {
-            $suggestions = $this->requestMapbox(
-                $this->mapboxParams(false, 1) + ['q' => $this->normalizeQuery($address)]
-            );
+            $suggestions = $this->requestMapbox($this->mapboxParams(false, 5) + ['q' => $query]);
         } catch (ConnectionException|RequestException $e) {
             Log::warning('Mapbox geocoding failed', [
                 'address' => $address,
@@ -224,10 +224,42 @@ class GeocodingService
         }
 
         if ($suggestions === []) {
+            $places = $this->searchBoxSuggestions($query);
+            if ($places !== []) {
+                $result = ['lat' => $places[0]['lat'], 'lng' => $places[0]['lng']];
+                Log::info('Geocoded via Mapbox Search Box', [
+                    'input' => $address,
+                    'result' => $result,
+                ]);
+
+                return $this->outcome('ok', $result, false);
+            }
+
             return $this->outcome('missing', null);
         }
 
-        $result = ['lat' => $suggestions[0]['lat'], 'lng' => $suggestions[0]['lng']];
+        $precise = array_values(array_filter(
+            $suggestions,
+            fn (array $suggestion): bool => $suggestion['type'] === 'address',
+        ));
+
+        // A named park, venue, or building can geocode to the containing city.
+        // Search Box still has POIs, so refine before accepting a city center.
+        if ($precise === []) {
+            $places = $this->searchBoxSuggestions($query);
+            if ($places !== []) {
+                $result = ['lat' => $places[0]['lat'], 'lng' => $places[0]['lng']];
+                Log::info('Geocoded via Mapbox Search Box', [
+                    'input' => $address,
+                    'result' => $result,
+                ]);
+
+                return $this->outcome('ok', $result, false);
+            }
+        }
+
+        $selected = $precise[0] ?? $suggestions[0];
+        $result = ['lat' => $selected['lat'], 'lng' => $selected['lng']];
         Log::info('Geocoded via Mapbox', [
             'input' => $address,
             'result' => $result,
@@ -240,7 +272,7 @@ class GeocodingService
 
     /**
      * @param  array<string, mixed>  $params
-     * @return list<array{label: string, lat: float, lng: float}>
+     * @return list<array{label: string, lat: float, lng: float, type: string}>
      */
     private function requestMapbox(array $params): array
     {
@@ -286,7 +318,13 @@ class GeocodingService
                 continue;
             }
 
-            $suggestions[] = ['label' => $label, 'lat' => $lat, 'lng' => $lng];
+            $type = (string) data_get($feature, 'properties.feature_type', 'address');
+            $suggestions[] = [
+                'label' => $label,
+                'lat' => $lat,
+                'lng' => $lng,
+                'type' => $type !== '' ? $type : 'address',
+            ];
         }
 
         return $suggestions;
@@ -326,56 +364,110 @@ class GeocodingService
     }
 
     /**
-     * Parse Wisconsin fire-number addresses (E#### or W#### followed by road).
-     * Wisconsin uses a coordinate-based addressing system for rural areas.
-     * E = easting, W = westing (from a base origin).
+     * Geocoding v6 dropped POI results. Search Box is used only for coarse
+     * geocodes (a city or street with no house number) and must match the
+     * query's distinctive words so an unrelated landmark is never substituted.
      *
-     * Rough conversion: ~1000 units ≈ 1 mile at Wisconsin's latitude.
-     * Origin is approximately near 42.5°N, 90.7°W (around Dubuque, IA/WI border).
-     *
-     * @return array{lat: float, lng: float}|null
+     * @return list<array{label: string, lat: float, lng: float, type: string}>
      */
-    private function parseWisconsinFireNumber(string $address): ?array
+    private function searchBoxSuggestions(string $query): array
     {
-        // Pattern: E#### or W#### followed by road name, possibly with N/S prefixes
-        // Examples: "E4104 N. Rail Rd", "W1919 Vandenberg Street"
-        if (! preg_match('/^([EW])(\d{3,5})\s+([NS]?)\.?\s*(.+)/i', $address, $m)) {
-            return null;
+        if (! config('geocoding.mapbox.searchbox.enabled', true)) {
+            return [];
         }
 
-        $ew = strtoupper($m[1]);    // E or W
-        $coord = (int) $m[2];       // coordinate value (e.g., 4104, 1919)
-        $ns = strtoupper($m[3]);    // N, S, or empty
-
-        // Wisconsin grid conversion (approximate)
-        // Base point: ~42.5°N, -90.7°W
-        // 1000 units ≈ 1 mile ≈ 0.01445° latitude/longitude at this latitude
-        $baseLat = 42.5;
-        $baseLng = -90.7;
-        $unitsPerDegree = 69.0; // miles per degree of longitude at this latitude
-
-        // E/W affects longitude, N/S affects latitude
-        $lngDelta = ($ew === 'E' ? 1 : -1) * ($coord / 1000) / $unitsPerDegree;
-        $latDelta = ($ns === 'N' ? 1 : ($ns === 'S' ? -1 : 0)) * 0.02; // approximate north/south
-
-        $lat = $baseLat + $latDelta;
-        $lng = $baseLng + $lngDelta;
-
-        // Validate Wisconsin bounds
-        $minLat = 42.0; $maxLat = 47.5;
-        $minLng = -93.5; $maxLng = -86.5;
-
-        if ($lat < $minLat || $lat > $maxLat || $lng < $minLng || $lng > $maxLng) {
-            Log::warning('Wisconsin fire number outside expected bounds', [
-                'input' => $address,
-                'computed' => ['lat' => $lat, 'lng' => $lng],
-                'bounds' => ['min_lat' => $minLat, 'max_lat' => $maxLat, 'min_lng' => $minLng, 'max_lng' => $maxLng],
+        try {
+            $response = Http::timeout(6)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get((string) config('geocoding.mapbox.searchbox.endpoint'), [
+                    'access_token' => (string) config('geocoding.mapbox.access_token'),
+                    'q' => $query,
+                    'limit' => 5,
+                    'country' => config('geocoding.mapbox.country'),
+                    'language' => config('geocoding.mapbox.language'),
+                ]);
+        } catch (ConnectionException $e) {
+            Log::warning('Mapbox Search Box lookup failed', [
+                'query' => $query,
+                'error' => $e->getMessage(),
             ]);
 
-            return null;
+            return [];
         }
 
-        return ['lat' => (float) $lat, 'lng' => (float) $lng];
+        if (! $response->ok()) {
+            return [];
+        }
+
+        $features = data_get($response->json(), 'features', []);
+        if (! is_array($features)) {
+            return [];
+        }
+
+        $tokens = $this->distinctiveTokens($query);
+        $suggestions = [];
+        foreach ($features as $feature) {
+            if (! is_array($feature)) {
+                continue;
+            }
+
+            $type = (string) data_get($feature, 'properties.feature_type', '');
+            if (! in_array($type, ['poi', 'address'], true)) {
+                continue;
+            }
+
+            $name = trim((string) data_get($feature, 'properties.name', ''));
+            $context = trim((string) data_get($feature, 'properties.place_formatted', ''));
+            $fullAddress = trim((string) data_get($feature, 'properties.full_address', ''));
+            $label = $fullAddress !== ''
+                ? $fullAddress
+                : trim($name.($context !== '' ? ', '.$context : ''));
+            if ($label === '' || ! $this->matchesTokens($tokens, $name.' '.$label)) {
+                continue;
+            }
+
+            $lat = (float) (data_get($feature, 'properties.coordinates.latitude')
+                ?? data_get($feature, 'geometry.coordinates.1', 0));
+            $lng = (float) (data_get($feature, 'properties.coordinates.longitude')
+                ?? data_get($feature, 'geometry.coordinates.0', 0));
+            if ($lat === 0.0 && $lng === 0.0) {
+                continue;
+            }
+
+            $suggestions[] = ['label' => $label, 'lat' => $lat, 'lng' => $lng, 'type' => $type];
+        }
+
+        return $suggestions;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function distinctiveTokens(string $query): array
+    {
+        $stopWords = ['and', 'the', 'county', 'road', 'street', 'drive', 'highway', 'hwy'];
+        $words = preg_split('/[^\pL\pN]+/u', mb_strtolower($query)) ?: [];
+
+        return array_values(array_unique(array_filter(
+            $words,
+            fn (string $word): bool => mb_strlen($word) >= 4 && ! in_array($word, $stopWords, true),
+        )));
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private function matchesTokens(array $tokens, string $label): bool
+    {
+        $label = mb_strtolower($label);
+        $matches = 0;
+        foreach ($tokens as $token) {
+            if (str_contains($label, $token)) {
+                $matches++;
+            }
+        }
+
+        return $matches >= 2;
     }
 
     /**

@@ -16,6 +16,13 @@ return [
         'types' => env('MAPBOX_TYPES', 'address,place,street'),
         'proximity' => env('MAPBOX_PROXIMITY'),
 
+        // Geocoding v6 no longer indexes POIs. Search Box is consulted only
+        // when geocoding returns a coarse city/street instead of an address.
+        'searchbox' => [
+            'enabled' => env('MAPBOX_SEARCHBOX_ENABLED', true),
+            'endpoint' => env('MAPBOX_SEARCHBOX_ENDPOINT', 'https://api.mapbox.com/search/searchbox/v1/forward'),
+        ],
+
         // Temporary results must not be cached. Set this to true only after a
         // valid card is on file with Mapbox; then successful lookups can be
         // cached for 30 days like the other providers.

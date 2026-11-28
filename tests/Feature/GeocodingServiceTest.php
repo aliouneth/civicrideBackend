@@ -42,7 +42,7 @@ class GeocodingServiceTest extends TestCase
             ? 'mapbox'
             : 'nominatim';
 
-        return 'geocode:'.$provider.':'.md5(mb_strtolower($address));
+        return 'geocode:v2:'.$provider.':'.md5(mb_strtolower($address));
     }
 
     public function test_it_uses_a_free_form_query_for_a_normal_address(): void
@@ -216,12 +216,105 @@ class GeocodingServiceTest extends TestCase
             && (int) $request['limit'] === 5);
     }
 
-    public function test_wisconsin_fire_numbers_get_a_local_suggestion(): void
+    public function test_wisconsin_fire_numbers_are_geocoded_by_mapbox_not_a_local_guess(): void
     {
-        $suggestions = $this->geocoder->suggest('W1919 Vandenberg Street');
+        config()->set('geocoding.mapbox.access_token', 'pk.test');
 
-        $this->assertCount(1, $suggestions);
-        $this->assertSame('W1919 Vandenberg Street', $suggestions[0]['label']);
-        $this->assertSame(-90.7278115942029, $suggestions[0]['lng']);
+        Http::fake([
+            'api.mapbox.com/*' => Http::response([
+                'features' => [[
+                    'properties' => [
+                        'feature_type' => 'address',
+                        'full_address' => 'w8668 Smith Creek Road, Crivitz, Wisconsin 54114, United States',
+                        'coordinates' => ['latitude' => 45.268482, 'longitude' => -88.032861],
+                    ],
+                ]],
+            ]),
+        ]);
+
+        $result = $this->geocoder->geocodeWithStatus('W8668 Smith Creek Rd. Crivitz WI');
+
+        $this->assertSame('ok', $result['status']);
+        $this->assertSame(['lat' => 45.268482, 'lng' => -88.032861], $result['result']);
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'search/geocode/v6/forward')
+            && $request['q'] === 'W8668 Smith Creek Rd. Crivitz WI');
+    }
+
+    public function test_a_named_destination_is_refined_with_search_box_instead_of_the_city_center(): void
+    {
+        config()->set('geocoding.mapbox.access_token', 'pk.test');
+
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), 'searchbox/v1/forward')) {
+                return Http::response([
+                    'features' => [[
+                        'properties' => [
+                            'feature_type' => 'poi',
+                            'name' => 'WisDOT Park and Ride',
+                            'full_address' => 'County RK, Howard, Wisconsin 54313, United States',
+                            'coordinates' => ['latitude' => 44.54341248, 'longitude' => -88.09098485],
+                        ],
+                        'geometry' => ['coordinates' => [-88.09098485, 44.54341248]],
+                    ]],
+                ]);
+            }
+
+            return Http::response([
+                'features' => [[
+                    'properties' => [
+                        'feature_type' => 'place',
+                        'name' => 'Green Bay',
+                        'place_formatted' => 'Wisconsin, United States',
+                        'coordinates' => ['latitude' => 44.513314, 'longitude' => -88.013291],
+                    ],
+                ]],
+            ]);
+        });
+
+        $address = 'Howard Park and Ride, County RK, Green Bay';
+        $result = $this->geocoder->geocodeWithStatus($address);
+
+        $this->assertSame('ok', $result['status']);
+        $this->assertSame(['lat' => 44.54341248, 'lng' => -88.09098485], $result['result']);
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'searchbox/v1/forward')
+            && $request['q'] === $address);
+    }
+
+    public function test_autocomplete_offers_search_box_pois_for_named_destinations(): void
+    {
+        config()->set('geocoding.mapbox.access_token', 'pk.test');
+
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), 'searchbox/v1/forward')) {
+                return Http::response([
+                    'features' => [[
+                        'properties' => [
+                            'feature_type' => 'poi',
+                            'name' => 'WisDOT Park and Ride',
+                            'full_address' => 'County RK, Howard, Wisconsin 54313, United States',
+                            'coordinates' => ['latitude' => 44.54341248, 'longitude' => -88.09098485],
+                        ],
+                    ]],
+                ]);
+            }
+
+            return Http::response([
+                'features' => [[
+                    'properties' => [
+                        'feature_type' => 'place',
+                        'name' => 'Green Bay',
+                        'coordinates' => ['latitude' => 44.513314, 'longitude' => -88.013291],
+                    ],
+                ]],
+            ]);
+        });
+
+        $suggestions = $this->geocoder->suggest('Howard Park and Ride');
+
+        $this->assertSame([[
+            'label' => 'County RK, Howard, Wisconsin 54313, United States',
+            'lat' => 44.54341248,
+            'lng' => -88.09098485,
+        ]], $suggestions);
     }
 }

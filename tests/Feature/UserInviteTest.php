@@ -68,6 +68,7 @@ class UserInviteTest extends TestCase
 
         $created = User::where('email', 'dispatch2@acme.test')->sole();
         $this->assertSame($this->tenant->id, $created->tenant_id);
+        $this->assertTrue($created->must_change_password);
         $this->assertTrue(Hash::check($response->json('temporary_password'), $created->password));
     }
 

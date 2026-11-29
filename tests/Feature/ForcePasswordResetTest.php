@@ -9,6 +9,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -146,5 +147,19 @@ class ForcePasswordResetTest extends TestCase
             'email' => $this->supervisor->email,
             'password' => 'N3wPass123!',
         ])->json('must_change_password'));
+    }
+
+    public function test_a_user_who_was_not_forced_can_still_change_their_password(): void
+    {
+        Sanctum::actingAs($this->supervisor);
+
+        $this->postJson('/api/v1/auth/change-password', [
+            'current_password' => 'Sup3rvisorPass!',
+            'password' => 'N3wPass123!',
+            'password_confirmation' => 'N3wPass123!',
+        ])->assertOk();
+
+        $this->assertFalse($this->supervisor->refresh()->must_change_password);
+        $this->assertTrue(Hash::check('N3wPass123!', $this->supervisor->password));
     }
 }

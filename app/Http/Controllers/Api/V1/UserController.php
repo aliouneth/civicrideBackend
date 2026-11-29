@@ -37,8 +37,9 @@ class UserController extends Controller
     }
 
     /**
-     * Invite scheduler/admin/driver: creates the user with a one-time temporary
-     * password that is returned to the inviter (no email infrastructure yet).
+     * Invite scheduler/admin/driver/support staff: creates the user with a
+     * temporary password that is returned to the inviter (no email
+     * infrastructure yet). The first login forces a password change.
      */
     public function invite(UserInviteRequest $request)
     {
@@ -59,7 +60,8 @@ class UserController extends Controller
             'name' => $data['name'],
             'email' => $data['email'],
             'phone' => $data['phone'] ?? null,
-            'password' => $temporaryPassword, // rotated at first login (phase 2: email invite link)
+            'password' => $temporaryPassword,
+            'must_change_password' => true,
         ]);
 
         if ($data['role'] === 'driver') {

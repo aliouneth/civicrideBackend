@@ -278,7 +278,7 @@ class RideController extends Controller
             'lat' => $data['lat'] ?? null,
             'lng' => $data['lng'] ?? null,
             'mileage_claimed' => $data['mileage_claimed'] ?? null,
-        ], UserTimezone::fromRequest($request));
+        ], UserTimezone::fromRequest($request), (bool) ($data['cancel_return_ride'] ?? false));
 
         return response()->json($updated);
     }

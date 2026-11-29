@@ -23,64 +23,128 @@ class RideTransitionService
         'assigned' => ['en_route', 'pending', 'cancelled', 'unassigned'],
         'en_route' => ['at_pickup', 'assigned', 'cancelled'],
         'at_pickup' => ['transporting', 'en_route', 'cancelled'],
-        'transporting' => ['at_destination', 'at_pickup'],
-        'at_destination' => ['completed', 'transporting'],
+        'transporting' => ['at_destination', 'at_pickup', 'cancelled'],
+        'at_destination' => ['completed', 'transporting', 'cancelled'],
         'completed' => [],
         'cancelled' => [],
     ];
 
-    public function transition(Ride $ride, string $toCode, User $actor, array $metadata = [], ?string $timezone = null): Ride
-    {
-        return DB::transaction(function () use ($ride, $toCode, $actor, $metadata, $timezone) {
-            // Row lock: two drivers completing/cancelling the same ride race here.
-            $locked = Ride::whereKey($ride->id)->lockForUpdate()->firstOrFail();
-            $fromCode = $locked->status->code;
+    /**
+     * Execute a transition. When a driver cancels a ride with a split return
+     * leg, both halves are closed in one transaction so no active return ride
+     * is left behind.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    public function transition(
+        Ride $ride,
+        string $toCode,
+        User $actor,
+        array $metadata = [],
+        ?string $timezone = null,
+        bool $cancelReturnRide = false,
+    ): Ride {
+        return DB::transaction(function () use ($ride, $toCode, $actor, $metadata, $timezone, $cancelReturnRide) {
+            $returnRide = $cancelReturnRide && $toCode === 'cancelled'
+                ? $this->returnRideToCancel($ride, $actor)
+                : null;
 
-            $this->assertTransitionAllowed($fromCode, $toCode);
-            $this->assertCanStart($locked, $toCode, $actor, $timezone);
+            // Roundtrip legs are always locked in id order (the outbound is
+            // created first), so an assignment cannot deadlock this cancel.
+            $rideIds = collect([$ride->id, $returnRide?->id])->filter()->sort()->values()->all();
+            $lockedById = Ride::whereIn('id', $rideIds)->lockForUpdate()->get()->keyBy('id');
+            $locked = $lockedById->get($ride->id);
 
-            // "unassigned" is a board action, not a lifecycle status: the ride
-            // returns to `pending` (awaiting a driver) and the assignment row is
-            // closed. Everything else uses its own status code.
-            $statusCode = $toCode === 'unassigned' ? 'pending' : $toCode;
+            $updated = $this->performTransition($locked, $toCode, $actor, $metadata, $timezone);
 
-            $toStatus = RideStatus::where('code', $statusCode)->firstOrFail();
-            $fromStatusId = $locked->status_id;
-
-            $locked->status_id = $toStatus->id;
-            if ($toCode === 'completed' && isset($metadata['mileage_claimed'])) {
-                $locked->mileage_claimed = $metadata['mileage_claimed'];
-            }
-            if ($toCode === 'unassigned') {
-                // Clear the active assignment: stamp unassigned_at and remove the driver
-                $assignment = $locked->activeAssignment;
-                if ($assignment) {
-                    $assignment->unassigned_at = now();
-                    $assignment->unassign_reason = $metadata['reason'] ?? 'Rejected by driver';
-                    $assignment->save();
-                }
-            }
-            $this->stampPhaseTimestamps($locked, $toCode);
-            if ($toCode === 'cancelled') {
-                $locked->cancelled_reason = $metadata['reason'] ?? $locked->cancelled_reason;
-            }
-            $locked->save();
-
-            $locked->events()->create([
-                'from_status_id' => $fromStatusId,
-                'to_status_id' => $toStatus->id,
-                'actor_id' => $actor->id,
-                'metadata' => $metadata ?: null,
-            ]);
-
-            broadcast(new RideStatusUpdated($locked->fresh()))->toOthers();
-
-            if ($toCode === 'unassigned') {
-                $this->notifyAgencyOfRejection($locked, $actor, $metadata);
+            if ($returnRide !== null) {
+                $this->performTransition($lockedById->get($returnRide->id), 'cancelled', $actor, [
+                    ...$metadata,
+                    'linked_ride_id' => $locked->id,
+                ], $timezone);
             }
 
-            return $locked->fresh(['status', 'activeAssignment']);
+            return $updated->fresh(['status', 'activeAssignment', 'returnRide.status']);
         });
+    }
+
+    /** Resolve the still-active split return leg the driver asked to cancel too. */
+    private function returnRideToCancel(Ride $ride, User $actor): ?Ride
+    {
+        if ($ride->return_ride_id === null) {
+            return null;
+        }
+
+        $returnRide = Ride::where('tenant_id', $ride->tenant_id)->find($ride->return_ride_id);
+        if ($returnRide === null || in_array($returnRide->status->code, ['completed', 'cancelled'], true)) {
+            return null;
+        }
+
+        $profile = $actor->driverProfile;
+        if ($profile !== null
+            && ! $returnRide->assignments()
+                ->where('driver_profile_id', $profile->id)
+                ->whereNull('unassigned_at')
+                ->exists()) {
+            throw ValidationException::withMessages([
+                'cancel_return_ride' => ['You are not assigned to the return ride.'],
+            ]);
+        }
+
+        return $returnRide;
+    }
+
+    /**
+     * @param  array<string, mixed>  $metadata
+     */
+    private function performTransition(Ride $locked, string $toCode, User $actor, array $metadata, ?string $timezone): Ride
+    {
+        $fromCode = $locked->status->code;
+
+        $this->assertTransitionAllowed($fromCode, $toCode);
+        $this->assertCanStart($locked, $toCode, $actor, $timezone);
+
+        // "unassigned" is a board action, not a lifecycle status: the ride
+        // returns to `pending` (awaiting a driver) and the assignment row is
+        // closed. Everything else uses its own status code.
+        $statusCode = $toCode === 'unassigned' ? 'pending' : $toCode;
+
+        $toStatus = RideStatus::where('code', $statusCode)->firstOrFail();
+        $fromStatusId = $locked->status_id;
+
+        $locked->status_id = $toStatus->id;
+        if ($toCode === 'completed' && isset($metadata['mileage_claimed'])) {
+            $locked->mileage_claimed = $metadata['mileage_claimed'];
+        }
+        if ($toCode === 'unassigned') {
+            // Clear the active assignment: stamp unassigned_at and remove the driver
+            $assignment = $locked->activeAssignment;
+            if ($assignment) {
+                $assignment->unassigned_at = now();
+                $assignment->unassign_reason = $metadata['reason'] ?? 'Rejected by driver';
+                $assignment->save();
+            }
+        }
+        $this->stampPhaseTimestamps($locked, $toCode);
+        if ($toCode === 'cancelled') {
+            $locked->cancelled_reason = $metadata['reason'] ?? $locked->cancelled_reason;
+        }
+        $locked->save();
+
+        $locked->events()->create([
+            'from_status_id' => $fromStatusId,
+            'to_status_id' => $toStatus->id,
+            'actor_id' => $actor->id,
+            'metadata' => $metadata ?: null,
+        ]);
+
+        broadcast(new RideStatusUpdated($locked->fresh()))->toOthers();
+
+        if ($toCode === 'unassigned') {
+            $this->notifyAgencyOfRejection($locked, $actor, $metadata);
+        }
+
+        return $locked;
     }
 
     /**

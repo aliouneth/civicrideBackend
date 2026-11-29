@@ -35,6 +35,8 @@ class TransitionRideRequest extends FormRequest
                     }
                 },
             ],
+            // Driver opt-in to cancelling the linked return leg with this ride.
+            'cancel_return_ride' => ['nullable', 'boolean'],
             'lat' => ['nullable', 'numeric', 'between:-90,90'],
             'lng' => ['nullable', 'numeric', 'between:-180,180'],
             'mileage_claimed' => ['required_if:to_code,completed', 'numeric', 'min:0'],

@@ -22,6 +22,20 @@ class UserController extends Controller
         return response()->json($users);
     }
 
+    /** Active Support Team users, for the ride form's support-user picker. */
+    public function supportTeamUsers(Request $request)
+    {
+        abort_if(! $request->user()->canDo('rides.create') && ! $request->user()->canDo('rides.review_submissions'), 403);
+
+        $users = User::where('is_active', true)
+            ->whereHas('role', fn ($query) => $query->where('name', 'support_team'))
+            ->orderBy('name')
+            ->orderBy('id')
+            ->get(['id', 'name', 'email']);
+
+        return response()->json(['data' => $users]);
+    }
+
     /**
      * Invite scheduler/admin/driver: creates the user with a one-time temporary
      * password that is returned to the inviter (no email infrastructure yet).

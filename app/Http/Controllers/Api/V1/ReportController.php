@@ -32,6 +32,7 @@ class ReportController extends Controller
 
         // Ride carries the tenant global scope, so this stays inside the agency.
         $byStatus = Ride::query()
+            ->notSubmitted()
             ->join('ride_statuses', 'rides.status_id', '=', 'ride_statuses.id')
             ->whereBetween('rides.scheduled_pickup_at', [$from, $to])
             ->groupBy('ride_statuses.code')
@@ -46,14 +47,15 @@ class ReportController extends Controller
             ->join('ride_statuses', 'rides.status_id', '=', 'ride_statuses.id')
             ->where('ride_assignments.tenant_id', $tenantId)
             ->where('rides.tenant_id', $tenantId)
+            ->where('ride_statuses.code', '!=', 'submitted_by_support_team')
             ->whereNull('ride_assignments.unassigned_at')
             ->whereBetween('rides.scheduled_pickup_at', [$from, $to])
             ->groupBy('ride_assignments.driver_profile_id')
             ->orderBy('ride_assignments.driver_profile_id')
-            ->selectRaw('ride_assignments.driver_profile_id as driver_profile_id,
+            ->selectRaw("ride_assignments.driver_profile_id as driver_profile_id,
                 COUNT(*) as assigned,
                 COALESCE(SUM(ride_statuses.code = ?), 0) as completed,
-                AVG(TIMESTAMPDIFF(MINUTE, rides.scheduled_pickup_at, rides.actual_pickup_at)) as avg_pickup_delay_min',
+                {$this->averagePickupDelayExpression()} as avg_pickup_delay_min",
                 ['completed'])
             ->get()
             ->map(fn ($row) => [
@@ -65,6 +67,16 @@ class ReportController extends Controller
             ->values();
 
         return response()->json(['by_status' => $byStatus, 'per_driver' => $perDriver]);
+    }
+
+    /** Minute-level delay between scheduled and actual pickup, per SQL driver. */
+    private function averagePickupDelayExpression(): string
+    {
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            return 'AVG((julianday(rides.actual_pickup_at) - julianday(rides.scheduled_pickup_at)) * 1440)';
+        }
+
+        return 'AVG(TIMESTAMPDIFF(MINUTE, rides.scheduled_pickup_at, rides.actual_pickup_at))';
     }
 
     /** Queue an async CSV/JSON export; poll show() until ready. */

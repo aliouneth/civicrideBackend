@@ -85,6 +85,7 @@ class RideBoardController extends Controller
             : $localNow->copy()->addDays($days)->utc();
 
         $rides = Ride::with(['status', 'activeAssignment.driver.user'])
+            ->visibleTo($request->user())
             ->whereIn('status_id', $statusIds)
             ->whereBetween('scheduled_pickup_at', [$from, $to])
             ->when($q !== '', fn (Builder $b) => $b->where(fn (Builder $inner) => $this->match($inner, $q)))

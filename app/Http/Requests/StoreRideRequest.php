@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Role;
 use App\Services\RecurringRideService;
 use App\Support\UserTimezone;
 use Illuminate\Contracts\Validation\Validator;
@@ -13,7 +14,25 @@ class StoreRideRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return $this->user()->canDo('rides.create');
+        $user = $this->user();
+        if ($user === null) {
+            return false;
+        }
+
+        // Support Team holds rides.create for the submission form, but its
+        // own permission and the agency opt-in both have to be present.
+        if ($user->isRole('support_team')) {
+            return $user->canDo('rides.submit')
+                && app()->bound('tenant')
+                && app('tenant')->settings?->allow_support_team_ride_submission === true;
+        }
+
+        return $user->canDo('rides.create');
+    }
+
+    public function isSupportSubmission(): bool
+    {
+        return $this->user()?->isRole('support_team') === true;
     }
 
     /**
@@ -65,6 +84,18 @@ class StoreRideRequest extends FormRequest
         [$dayStart] = UserTimezone::dayBounds($timezone);
         $dayStart = $dayStart->toDateTimeString();
 
+        // A submission only carries the geocoded pickup and when it is needed;
+        // dispatch completes the destination before accepting it.
+        $destination = $this->isSupportSubmission() ? ['nullable'] : ['required'];
+        $supportUserIdRule = Rule::exists('users', 'id')->where(function ($query): void {
+            $tenantId = app()->bound('tenant') ? app('tenant')->id : 0;
+            $roleId = Role::where('name', 'support_team')->value('id') ?? 0;
+
+            $query->where('tenant_id', $tenantId)
+                ->where('is_active', true)
+                ->where('role_id', $roleId);
+        });
+
         return [
             'passenger_info.name' => ['required', 'string', 'max:255'],
             'passenger_info.phone' => ['required', 'string', 'max:32'],
@@ -75,10 +106,12 @@ class StoreRideRequest extends FormRequest
             'pickup_address' => ['required', 'string', 'max:500'],
             'pickup_lat' => ['required', 'numeric', 'between:-90,90'],
             'pickup_lng' => ['required', 'numeric', 'between:-180,180'],
-            'dropoff_address' => ['required', 'string', 'max:500'],
-            'dropoff_lat' => ['required', 'numeric', 'between:-90,90'],
-            'dropoff_lng' => ['required', 'numeric', 'between:-180,180'],
+            'dropoff_address' => [...$destination, 'string', 'max:500'],
+            'dropoff_lat' => [...$destination, 'numeric', 'between:-90,90'],
+            'dropoff_lng' => [...$destination, 'numeric', 'between:-180,180'],
             'scheduled_pickup_at' => ['required', 'date', 'after_or_equal:'.$dayStart],
+            'support_user_ids' => ['sometimes', 'nullable', 'array'],
+            'support_user_ids.*' => ['integer', $supportUserIdRule],
             'priority' => ['sometimes', 'integer', 'min:0', 'max:9'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'price_cents' => ['nullable', 'integer', 'min:0'],
@@ -113,6 +146,16 @@ class StoreRideRequest extends FormRequest
 
             if ($this->boolean('split_return') && is_array($this->input('recurrence')) && $this->input('recurrence') !== []) {
                 $validator->errors()->add('split_return', 'A recurring roundtrip cannot be split yet — create the return as a separate booking.');
+            }
+
+            // A split return swaps the outbound route, so a minimal submission
+            // must at least supply the destination before a return leg exists.
+            if ($this->isSupportSubmission() && $this->boolean('split_return')) {
+                foreach (['dropoff_address', 'dropoff_lat', 'dropoff_lng'] as $field) {
+                    if (blank($this->input($field))) {
+                        $validator->errors()->add($field, 'A destination is required to create a return leg.');
+                    }
+                }
             }
 
             if ($this->input('trip_type') !== 'roundtrip' && $this->filled('return_pickup_at')) {

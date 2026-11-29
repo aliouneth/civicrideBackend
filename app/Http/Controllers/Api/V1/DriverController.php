@@ -434,6 +434,7 @@ class DriverController extends Controller
         [$dayStart, $dayEnd] = UserTimezone::dayBounds($timezone);
 
         $rides = Ride::with(['status', 'events', 'activeAssignment.driver.user'])
+            ->visibleTo($request->user())
             ->whereHas('assignments', fn ($q) => $q
                 ->where('driver_profile_id', $profile->id)
                 ->whereNull('unassigned_at'))
@@ -522,6 +523,7 @@ class DriverController extends Controller
             : DriverProfile::with('user')->findOrFail((int) ($data['driver_profile_id'] ?? 0));
 
         $rides = Ride::with(['status', 'activeAssignment.driver'])
+            ->visibleTo($request->user())
             ->whereHas('assignments', fn ($q) => $q
                 ->where('driver_profile_id', $profile->id)
                 ->whereNull('unassigned_at'))

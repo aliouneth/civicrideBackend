@@ -10,6 +10,7 @@ use App\Models\Ride;
 use App\Models\RideStatus;
 use App\Services\RecurringRideService;
 use App\Services\RideTransitionService;
+use App\Support\RideVisibility;
 use App\Support\UserTimezone;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
@@ -38,6 +39,7 @@ class RideController extends Controller
         [$dayStart] = UserTimezone::dayBounds($timezone);
 
         $query = Ride::with(['status', 'activeAssignment.driver.user'])
+            ->visibleTo($request->user())
             ->when($request->status, fn ($q, $code) => $q->whereHas('status', fn ($s) => $s->where('code', $code)))
             ->when($request->driver_profile_id, fn ($q, $id) => $q->whereHas(
                 'assignments', fn ($a) => $a->where('driver_profile_id', $id)->whereNull('unassigned_at')
@@ -70,19 +72,33 @@ class RideController extends Controller
         $timezone = UserTimezone::fromRequest($request);
         $rule = $request->recurrenceRule();
         $data = $request->validated();
-        unset($data['recurrence']);
+
+        // Support associations are pivot rows, not ride columns. Only a Support
+        // Team submitter is added implicitly; a dispatcher's own id is not a
+        // support contact.
+        $submitterId = $request->user()->isRole('support_team') ? $request->user()->id : null;
+        $supportUserIds = collect($data['support_user_ids'] ?? [])
+            ->when($submitterId !== null, fn ($ids) => $ids->push($submitterId))
+            ->filter()
+            ->map(fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+        unset($data['support_user_ids'], $data['recurrence']);
 
         $split = (bool) ($data['split_return'] ?? false);
         unset($data['split_return']);
         $data['trip_type'] ??= 'one_way';
 
-        $statusId = RideStatus::where('code', 'pending')->firstOrFail()->id;
+        $isSubmission = $request->user()->isRole('support_team');
+        $statusCode = $isSubmission ? 'submitted_by_support_team' : 'pending';
+        $statusId = RideStatus::where('code', $statusCode)->firstOrFail()->id;
         $seriesKey = $rule ? $this->recurring->seriesKey() : null;
 
         // A series (or an outbound + return pair) is all-or-nothing: a
         // half-written booking would sit on the board missing its other half,
         // so commit or roll back.
-        [$first, $size, $return] = DB::transaction(function () use ($request, $data, $rule, $statusId, $seriesKey, $split, $timezone) {
+        [$first, $size, $return] = DB::transaction(function () use ($request, $data, $rule, $statusId, $seriesKey, $split, $timezone, $supportUserIds) {
             $base = [
                 ...$data,
                 'status_id' => $statusId,
@@ -92,7 +108,9 @@ class RideController extends Controller
                 'recurrence' => $rule,
             ];
 
+            $created = [];
             $first = Ride::create([...$base, 'occurrence_index' => $rule ? 0 : null]);
+            $created[] = $first;
 
             $pickupAt = CarbonImmutable::parse($data['scheduled_pickup_at']);
             $rest = $rule
@@ -106,23 +124,33 @@ class RideController extends Controller
                 : null;
 
             foreach ($rest as $index => $at) {
-                Ride::create([
+                $occurrence = Ride::create([
                     ...$base,
                     'occurrence_index' => $index + 1,
                     'scheduled_pickup_at' => $at,
                     'return_pickup_at' => $returnOffset !== null ? $at->addSeconds($returnOffset)->toDateTimeString() : null,
                 ]);
+                $created[] = $occurrence;
             }
 
             $return = $split ? $this->createReturnLeg($first) : null;
+            if ($return !== null) {
+                $created[] = $return;
+            }
+
+            // Every generated ride carries the same support contacts inside this
+            // transaction, so a partially associated booking is never visible.
+            foreach ($created as $ride) {
+                $ride->supportUsers()->syncWithPivotValues($supportUserIds, ['tenant_id' => $ride->tenant_id]);
+            }
 
             return [$first, 1 + count($rest), $return];
         });
 
         return response()->json([
-            ...$first->fresh(['status'])->toArray(),
+            ...$first->fresh(['status', 'supportUsers'])->toArray(),
             'series_size' => $size,
-            'return_ride' => $return?->fresh(['status'])->toArray(),
+            'return_ride' => $return?->fresh(['status', 'supportUsers'])->toArray(),
         ], 201);
     }
 
@@ -134,7 +162,9 @@ class RideController extends Controller
     {
         // Pull DB defaults (priority 0, currency) onto the model: the in-memory
         // outbound never had them set, and the return leg copies them verbatim.
-        $outbound->refresh();        $return = Ride::create([
+        $outbound->refresh();
+
+        $return = Ride::create([
             'status_id' => $outbound->status_id,
             'requested_by' => $outbound->requested_by,
             'passenger_info' => $outbound->passenger_info,
@@ -156,16 +186,45 @@ class RideController extends Controller
         return $return;
     }
 
-    public function show(Ride $ride)
+    public function show(Request $request, Ride $ride)
     {
         // Implicit binding is already tenant-scoped → foreign-tenant ids 404.
+        abort_unless(RideVisibility::canView($request->user(), $ride), 403);
+
         $ride->load([
             'status', 'requester', 'assignments.driver.user', 'events.toStatus', 'events.actor',
-            'returnRide.status', 'outboundRide.status',
+            'returnRide.status', 'outboundRide.status', 'supportUsers',
         ]);
         $ride->setAttribute('gps_distance_miles', app(\App\Services\RideGpsDistanceService::class)->forRide($ride->id, $ride->tenant_id));
 
         return response()->json($ride);
+    }
+
+    /** Dispatch-only review queue for unreviewed Support Team submissions. */
+    public function supportSubmissions(Request $request)
+    {
+        abort_unless($request->user()->canDo('rides.review_submissions'), 403);
+
+        $rides = Ride::submitted()
+            ->with(['requester', 'status', 'supportUsers'])
+            ->orderBy('scheduled_pickup_at')
+            ->orderBy('id')
+            ->cursorPaginate(25);
+
+        // `passenger` and `pickup` are the fields the review form fills from;
+        // keep them explicit even though the underlying ride JSON also has them.
+        $rides->getCollection()->transform(fn (Ride $ride) => [
+            ...$ride->toArray(),
+            'requester' => $ride->requester,
+            'passenger' => $ride->passenger_info,
+            'pickup' => [
+                'address' => $ride->pickup_address,
+                'lat' => $ride->pickup_lat,
+                'lng' => $ride->pickup_lng,
+            ],
+        ]);
+
+        return response()->json($rides);
     }
 
     /**
@@ -188,6 +247,11 @@ class RideController extends Controller
         }
 
         $data = $request->validated();
+        $supportUserIds = array_key_exists('support_user_ids', $data)
+            ? collect($data['support_user_ids'] ?? [])->map(fn (mixed $id): int => (int) $id)->unique()->values()->all()
+            : null;
+        unset($data['support_user_ids']);
+
         $returnRide = $ride->returnRide;
         $outboundRide = $ride->outboundRide;
 
@@ -207,8 +271,14 @@ class RideController extends Controller
             ], 409);
         }
 
-        DB::transaction(function () use ($ride, $data, $returnRide, $outboundRide) {
+        DB::transaction(function () use ($ride, $data, $supportUserIds, $returnRide, $outboundRide) {
             $ride->fill($data)->save();
+
+            // Saving contact details never changes status: review remains an
+            // explicit transition, even while the ride is still submitted.
+            if ($supportUserIds !== null) {
+                $ride->supportUsers()->syncWithPivotValues($supportUserIds, ['tenant_id' => $ride->tenant_id]);
+            }
 
             if (isset($data['return_pickup_at']) && $returnRide !== null) {
                 $returnRide->update(['scheduled_pickup_at' => $data['return_pickup_at']]);
@@ -219,7 +289,7 @@ class RideController extends Controller
             }
         });
 
-        return response()->json($ride->fresh(['status', 'activeAssignment', 'returnRide.status']));
+        return response()->json($ride->fresh(['status', 'activeAssignment', 'returnRide.status', 'supportUsers']));
     }
 
     private function isEditable(Ride $ride): bool

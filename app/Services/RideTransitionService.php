@@ -19,6 +19,7 @@ class RideTransitionService
 {
     /** Allowed transitions by source status code. Terminal states map to []. */
     private const ALLOWED = [
+        'submitted_by_support_team' => ['pending', 'cancelled'],
         'pending' => ['assigned', 'cancelled'],
         'assigned' => ['en_route', 'pending', 'cancelled', 'unassigned'],
         'en_route' => ['at_pickup', 'assigned', 'cancelled'],
@@ -138,7 +139,12 @@ class RideTransitionService
             'metadata' => $metadata ?: null,
         ]);
 
-        broadcast(new RideStatusUpdated($locked->fresh()))->toOthers();
+        // Submissions stay private: even the accept/reject transition must not
+        // broadcast a hidden ride id on the tenant channel. Audit rows above are
+        // still written with the actor and metadata.
+        if ($fromCode !== 'submitted_by_support_team' && $statusCode !== 'submitted_by_support_team') {
+            broadcast(new RideStatusUpdated($locked->fresh()))->toOthers();
+        }
 
         if ($toCode === 'unassigned') {
             $this->notifyAgencyOfRejection($locked, $actor, $metadata);

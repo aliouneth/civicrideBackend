@@ -14,6 +14,8 @@ class RideStatusSeeder extends Seeder
         // Upsert by code, not id: databases seeded with the old lifecycle have
         // ids that rides.status_id / ride_events already reference.
         DB::table('ride_statuses')->upsert([
+            // Unreviewed submissions sit before pending and cannot be assigned.
+            ['code' => 'submitted_by_support_team', 'label' => 'Submitted by Support Team', 'sort_order' => 5, 'is_terminal' => false, 'allows_assignment' => false],
             ['code' => 'pending',    'label' => 'Pending',    'sort_order' => 10, 'is_terminal' => false, 'allows_assignment' => true],
             ['code' => 'assigned',   'label' => 'Assigned',   'sort_order' => 20, 'is_terminal' => false, 'allows_assignment' => true],
             ['code' => 'en_route',   'label' => 'En route',   'sort_order' => 30, 'is_terminal' => false, 'allows_assignment' => false],

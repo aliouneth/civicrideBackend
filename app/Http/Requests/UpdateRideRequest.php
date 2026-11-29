@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Role;
 use App\Support\UserTimezone;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
@@ -15,7 +16,7 @@ use Illuminate\Validation\Rule;
 class UpdateRideRequest extends FormRequest
 {
     /** A ride may only be corrected while it has not started moving. */
-    public const EDITABLE_STATUSES = ['pending', 'assigned'];
+    public const EDITABLE_STATUSES = ['submitted_by_support_team', 'pending', 'assigned'];
 
     public function authorize(): bool
     {
@@ -62,6 +63,15 @@ class UpdateRideRequest extends FormRequest
 
     public function rules(): array
     {
+        $supportUserIdRule = Rule::exists('users', 'id')->where(function ($query): void {
+            $tenantId = app()->bound('tenant') ? app('tenant')->id : 0;
+            $roleId = Role::where('name', 'support_team')->value('id') ?? 0;
+
+            $query->where('tenant_id', $tenantId)
+                ->where('is_active', true)
+                ->where('role_id', $roleId);
+        });
+
         return [
             'passenger_info.name' => ['required', 'string', 'max:255'],
             'passenger_info.phone' => ['required', 'string', 'max:32'],
@@ -78,6 +88,8 @@ class UpdateRideRequest extends FormRequest
             // Unlike create, a correction may legitimately move a late ride, so
             // only the date type is enforced here.
             'scheduled_pickup_at' => ['required', 'date'],
+            'support_user_ids' => ['sometimes', 'nullable', 'array'],
+            'support_user_ids.*' => ['integer', $supportUserIdRule],
             'notes' => ['nullable', 'string', 'max:2000'],
             'price_cents' => ['nullable', 'integer', 'min:0'],
             'trip_type' => ['sometimes', 'string', Rule::in(['one_way', 'roundtrip'])],

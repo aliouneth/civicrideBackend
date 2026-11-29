@@ -85,16 +85,20 @@ class RideAssignmentService
             ]);
         }
 
-        // Notify the driver (inbox; push/email are phase-2 channels).
-        Notification::create([
-            'user_id' => $driver->user_id,
-            'type' => 'ride.assigned',
-            'data' => [
-                'ride_id' => $ride->id,
-                'pickup_address' => $ride->pickup_address,
-                'scheduled_pickup_at' => $ride->scheduled_pickup_at->toIso8601String(),
-            ],
-        ]);
+        // Notify the driver (inbox; push/email are phase-2 channels). Hidden
+        // submissions never reach this point, but keep the payload gate local
+        // as well so no future caller can leak a ride id through a notification.
+        if (! $ride->isSubmitted()) {
+            Notification::create([
+                'user_id' => $driver->user_id,
+                'type' => 'ride.assigned',
+                'data' => [
+                    'ride_id' => $ride->id,
+                    'pickup_address' => $ride->pickup_address,
+                    'scheduled_pickup_at' => $ride->scheduled_pickup_at->toIso8601String(),
+                ],
+            ]);
+        }
 
         return $assignment->fresh(['ride.status', 'driver.user']);
     }

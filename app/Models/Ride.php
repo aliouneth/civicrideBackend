@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToTenant;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Ride extends Model
 {
@@ -115,6 +117,45 @@ class Ride extends Model
     public function scopeInSeries($query, string $seriesKey)
     {
         return $query->where('series_key', $seriesKey);
+    }
+
+    /** Unreviewed support submissions, keyed by status code (never by id). */
+    public function scopeSubmitted(Builder $query): Builder
+    {
+        return $query->whereHas('status', fn (Builder $status) => $status
+            ->where('code', 'submitted_by_support_team'));
+    }
+
+    public function scopeNotSubmitted(Builder $query): Builder
+    {
+        return $query->whereDoesntHave('status', fn (Builder $status) => $status
+            ->where('code', 'submitted_by_support_team'));
+    }
+
+    /**
+     * Support Team users only see rides associated with them; everyone else
+     * sees every ordinary ride but never an unreviewed submission.
+     */
+    public function scopeVisibleTo(Builder $query, User $user): Builder
+    {
+        if ($user->isRole('support_team')) {
+            return $query->whereHas('supportUsers', fn (Builder $supportUser) => $supportUser
+                ->whereKey($user->id));
+        }
+
+        return $query->notSubmitted();
+    }
+
+    public function isSubmitted(): bool
+    {
+        return $this->status?->code === 'submitted_by_support_team';
+    }
+
+    /** Support Team contacts responsible for this booking. */
+    public function supportUsers(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'ride_support_user', 'ride_id', 'user_id')
+            ->withPivot('tenant_id');
     }
 
     public function status()

@@ -30,6 +30,7 @@ class UpdateTenantRequest extends FormRequest
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'string', 'size:3'],
             'allow_driver_self_assignment' => ['sometimes', 'boolean'],
+            'allow_support_team_ride_submission' => ['sometimes', 'boolean'],
             'supervisor.name' => ['sometimes', 'string', 'max:255'],
             'supervisor.email' => ['sometimes', 'email', 'max:255'],
             'supervisor.password' => ['sometimes', 'string', Password::min(10)->letters()->numbers(), 'confirmed'],

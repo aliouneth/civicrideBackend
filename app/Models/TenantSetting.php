@@ -12,13 +12,14 @@ class TenantSetting extends Model
     protected $fillable = [
         'tenant_id', 'timezone', 'currency', 'allow_driver_self_assignment',
         'auto_suggest_nearest_driver', 'max_rides_per_driver_per_day',
-        'service_area_geojson',
+        'service_area_geojson', 'allow_support_team_ride_submission',
     ];
 
     protected function casts(): array
     {
         return [
             'allow_driver_self_assignment' => 'boolean',
+            'allow_support_team_ride_submission' => 'boolean',
             'auto_suggest_nearest_driver' => 'boolean',
             'service_area_geojson' => 'array',
         ];

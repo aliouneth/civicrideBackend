@@ -53,6 +53,9 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         Route::get('rides', [RideController::class, 'index']);
         Route::post('rides', [RideController::class, 'store']);
         Route::get('rides/board', [RideBoardController::class, 'index']);
+        // Review queue: keep this before the {ride} binding so the literal
+        // segment is never swallowed as a ride id.
+        Route::get('rides/support-submissions', [RideController::class, 'supportSubmissions']);
         Route::get('rides/{ride}', [RideController::class, 'show']);
         Route::patch('rides/{ride}', [RideController::class, 'update']);
         Route::post('rides/{ride}/transition', [RideController::class, 'transition']);
@@ -123,6 +126,7 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         Route::get('reports/exports/{reportExport}', [ReportController::class, 'show']);
 
         // Fleet users (invites, active toggles)
+        Route::get('support-team-users', [UserController::class, 'supportTeamUsers']);
         Route::get('users', [UserController::class, 'index']);
         Route::post('users/invite', [UserController::class, 'invite']);
         Route::patch('users/{user}/active', [UserController::class, 'toggleActive']);
@@ -232,7 +236,7 @@ Route::prefix('v1')->middleware(['auth:sanctum', RequirePlatformAdmin::class, Bl
     // here, so the BelongsToTenant scope is skipped and counts span all tenants.
     Route::get('platform/metrics', function () {
         return response()->json([
-            'total_rides' => \App\Models\Ride::count(),
+            'total_rides' => \App\Models\Ride::notSubmitted()->count(),
         ]);
     });
 });

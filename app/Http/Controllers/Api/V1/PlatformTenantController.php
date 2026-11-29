@@ -89,11 +89,13 @@ class PlatformTenantController extends Controller
             'mileage_rate_cents' => $data['mileage_rate_cents'] ?? null,
         ]);
 
-        if (isset($data['timezone']) || isset($data['currency']) || isset($data['allow_driver_self_assignment'])) {
+        if (isset($data['timezone']) || isset($data['currency']) || isset($data['allow_driver_self_assignment'])
+            || isset($data['allow_support_team_ride_submission'])) {
             $tenant->settings()->update(array_filter([
                 'timezone' => $data['timezone'] ?? null,
                 'currency' => $data['currency'] ?? null,
                 'allow_driver_self_assignment' => $data['allow_driver_self_assignment'] ?? null,
+                'allow_support_team_ride_submission' => $data['allow_support_team_ride_submission'] ?? null,
             ], fn ($v) => $v !== null));
         }
 

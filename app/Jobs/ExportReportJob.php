@@ -48,6 +48,7 @@ class ExportReportJob implements ShouldQueue
             : UserTimezone::tenantDefault();
 
         $query = Ride::with(['status', 'activeAssignment.driver.user'])
+            ->notSubmitted()
             ->when($filters['from'] ?? null, fn ($q, $from) => $q
                 ->where('scheduled_pickup_at', '>=', Carbon::parse($from, $timezone)->startOfDay()->utc()))
             ->when($filters['to'] ?? null, fn ($q, $to) => $q

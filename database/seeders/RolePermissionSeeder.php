@@ -17,9 +17,12 @@ class RolePermissionSeeder extends Seeder
         'users.manage'       => ['supervisor', 'admin'],
         'drivers.approve'    => ['supervisor', 'admin'],
         'drivers.view'       => ['supervisor', 'admin', 'scheduler'],
-        'rides.create'       => ['supervisor', 'admin', 'scheduler'],
+        'rides.create'       => ['supervisor', 'admin', 'scheduler', 'support_team'],
         'rides.update'       => ['supervisor', 'admin', 'scheduler'], // correct details while not yet in motion
-        'rides.view'         => ['supervisor', 'admin', 'scheduler', 'driver'],
+        'rides.view'         => ['supervisor', 'admin', 'scheduler', 'driver', 'support_team'],
+        // Support Team may submit rides; dispatch roles decide what happens next.
+        'rides.submit'       => ['support_team'],
+        'rides.review_submissions' => ['supervisor', 'admin', 'scheduler'],
         'rides.assign'       => ['supervisor', 'admin', 'scheduler'],
         'rides.self_assign'  => ['driver'], // additionally gated by tenant setting
         'rides.execute'      => ['driver'],
@@ -44,7 +47,7 @@ class RolePermissionSeeder extends Seeder
     {
         $permissions = Permission::all()->keyBy('name');
 
-        foreach (['supervisor', 'admin', 'scheduler', 'driver'] as $roleName) {
+        foreach (['supervisor', 'admin', 'scheduler', 'driver', 'support_team'] as $roleName) {
             $role = Role::firstOrCreate(
                 ['tenant_id' => $tenant->id, 'name' => $roleName],
                 ['description' => ucfirst($roleName).' role']

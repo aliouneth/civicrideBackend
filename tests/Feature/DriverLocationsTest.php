@@ -80,7 +80,7 @@ class DriverLocationsTest extends TestCase
             'contact_email' => 'ops@acme.test',
             'is_active' => true,
         ]);
-        $permission = Permission::create(['name' => 'drivers.view']);
+        $permission = Permission::firstOrCreate(['name' => 'drivers.view']);
         $role = Role::create([
             'tenant_id' => $tenant->id,
             'name' => 'scheduler',

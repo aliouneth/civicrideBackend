@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Ride;
 use App\Models\RideStatus;
+use App\Models\User;
 use App\Services\RideTransitionService;
 use App\Support\UserTimezone;
 use Illuminate\Database\Eloquent\Builder;
@@ -25,11 +26,12 @@ class RideSeriesController extends Controller
     private const OPEN_CODES = ['pending', 'assigned', 'en_route', 'at_pickup', 'transporting', 'at_destination'];
 
     /** Everything a groups list needs, in one grouped query (no N+1). */
-    public function index()
+    public function index(Request $request)
     {
         $statusIds = RideStatus::whereIn('code', self::OPEN_CODES)->pluck('id', 'code');
 
         $series = Ride::query()
+            ->visibleTo($request->user())
             ->whereNotNull('series_key')
             ->selectRaw('series_key, MIN(series_label) AS series_label, MIN(recurrence) AS recurrence')
             ->selectRaw('COUNT(*) AS occurrences')
@@ -48,6 +50,7 @@ class RideSeriesController extends Controller
 
         // Next still-open pickup per series, in one extra query rather than N.
         $nextOpen = Ride::query()
+            ->visibleTo($request->user())
             ->whereNotNull('series_key')
             ->whereIn('status_id', $statusIds->values())
             ->selectRaw('series_key, MIN(scheduled_pickup_at) AS next_pickup_at')
@@ -70,9 +73,9 @@ class RideSeriesController extends Controller
     }
 
     /** One series with every occurrence, oldest first. */
-    public function show(string $seriesKey)
+    public function show(Request $request, string $seriesKey)
     {
-        $rides = $this->seriesQuery($seriesKey)->get();
+        $rides = $this->seriesQuery($seriesKey, $request->user())->get();
         $this->abortIfMissing($rides);
 
         return response()->json([
@@ -95,7 +98,7 @@ class RideSeriesController extends Controller
             'reason' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $rides = $this->seriesQuery($seriesKey)->get();
+        $rides = $this->seriesQuery($seriesKey, $request->user())->get();
         $this->abortIfMissing($rides);
 
         [$cancelled, $skipped] = DB::transaction(function () use ($rides, $request, $data, $seriesKey) {
@@ -139,7 +142,7 @@ class RideSeriesController extends Controller
             'days' => ['required', 'integer', 'min:-365', 'max:365'],
         ]);
 
-        $rides = $this->seriesQuery($seriesKey)->get();
+        $rides = $this->seriesQuery($seriesKey, $request->user())->get();
         $this->abortIfMissing($rides);
 
         $days = (int) $data['days'];
@@ -192,7 +195,7 @@ class RideSeriesController extends Controller
             'label' => ['present', 'nullable', 'string', 'max:120'],
         ]);
 
-        $rides = $this->seriesQuery($seriesKey)->get();
+        $rides = $this->seriesQuery($seriesKey, $request->user())->get();
         $this->abortIfMissing($rides);
 
         Ride::whereIn('id', $rides->pluck('id'))->update(['series_label' => $data['label']]);
@@ -200,10 +203,11 @@ class RideSeriesController extends Controller
         return response()->json(['series_key' => $seriesKey, 'label' => $data['label']]);
     }
 
-    private function seriesQuery(string $seriesKey): Builder
+    private function seriesQuery(string $seriesKey, User $user): Builder
     {
         // Ride is tenant-scoped, so a foreign series key simply matches nothing.
         return Ride::with(['status', 'activeAssignment.driver.user'])
+            ->visibleTo($user)
             ->where('series_key', $seriesKey)
             ->orderBy('scheduled_pickup_at')
             ->orderBy('occurrence_index');

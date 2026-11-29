@@ -59,6 +59,7 @@ class TenantController extends Controller
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'string', 'size:3'],
             'allow_driver_self_assignment' => ['sometimes', 'boolean'],
+            'allow_support_team_ride_submission' => ['sometimes', 'boolean'],
             'auto_suggest_nearest_driver' => ['sometimes', 'boolean'],
             'max_rides_per_driver_per_day' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'service_area_geojson' => ['nullable', 'array'],

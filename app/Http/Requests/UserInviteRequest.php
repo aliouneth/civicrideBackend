@@ -18,7 +18,7 @@ class UserInviteRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:32'],
-            'role' => ['required', 'string', Rule::in(['scheduler', 'admin', 'driver'])],
+            'role' => ['required', 'string', Rule::in(['scheduler', 'admin', 'driver', 'support_team'])],
         ];
     }
 }

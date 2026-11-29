@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToTenant;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Laravel\Sanctum\HasApiTokens;
 
@@ -35,6 +36,12 @@ class User extends Authenticatable
     public function driverProfile()
     {
         return $this->hasOne(DriverProfile::class);
+    }
+
+    public function supportRides(): BelongsToMany
+    {
+        return $this->belongsToMany(Ride::class, 'ride_support_user', 'user_id', 'ride_id')
+            ->withPivot('tenant_id');
     }
 
     public function isRole(string ...$names): bool

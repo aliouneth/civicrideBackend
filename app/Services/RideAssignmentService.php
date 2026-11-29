@@ -24,7 +24,10 @@ class RideAssignmentService
     // An in-progress ride older than this is stale data, not a trip under way.
     private const MAX_ACTIVE_RIDE_HOURS = 24;
 
-    public function __construct(private RideTransitionService $transitions) {}
+    public function __construct(
+        private RideTransitionService $transitions,
+        private RidePriceService $prices,
+    ) {}
 
     public function assign(Ride $ride, DriverProfile $driver, User $actor, bool $selfAssigned = false): RideAssignment
     {
@@ -84,6 +87,10 @@ class RideAssignmentService
                 'self_assigned' => $selfAssigned,
             ]);
         }
+
+        // The driver's home base is part of the distance circuit: (re)price now
+        // that it is known, including re-assignment to a different driver.
+        $this->prices->persist($ride);
 
         // Notify the driver (inbox; push/email are phase-2 channels). Hidden
         // submissions never reach this point, but keep the payload gate local

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Tenant;
+use App\Services\RidePriceService;
 use App\Services\SecurityAuditLogger;
 use Illuminate\Http\Request;
 use App\Http\Requests\UpdateTenantRequest;
@@ -12,6 +13,8 @@ use Illuminate\Validation\Rules\Password;
 
 class PlatformTenantController extends Controller
 {
+    public function __construct(private RidePriceService $prices) {}
+
     public function index(PlatformTenantIndexRequest $request)
     {
         $perPage = $request->input('per_page', 25);
@@ -80,6 +83,7 @@ class PlatformTenantController extends Controller
     public function update(UpdateTenantRequest $request, Tenant $tenant)
     {
         $data = $request->validated();
+        $oldRate = $tenant->mileage_rate_cents;
 
         $tenant->update([
             'name' => $data['name'],
@@ -88,6 +92,11 @@ class PlatformTenantController extends Controller
             'phone' => $data['phone'] ?? null,
             'mileage_rate_cents' => $data['mileage_rate_cents'] ?? null,
         ]);
+
+        if (array_key_exists('mileage_rate_cents', $data)
+            && (int) $oldRate !== (int) ($tenant->mileage_rate_cents ?? 0)) {
+            $this->prices->recalculateForTenant($tenant);
+        }
 
         if (isset($data['timezone']) || isset($data['currency']) || isset($data['allow_driver_self_assignment'])
             || isset($data['allow_support_team_ride_submission'])) {

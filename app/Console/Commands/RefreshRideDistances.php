@@ -5,19 +5,21 @@ namespace App\Console\Commands;
 use App\Models\Ride;
 use App\Services\GeocodingService;
 use App\Services\RideDistanceService;
+use App\Services\RidePriceService;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 
-#[Signature('app:refresh-ride-distances {--ride=* : Ride ID to refresh; repeat the option for more rides} {--all : Refresh every ride, optionally limited by --from and --to} {--from= : Only rides scheduled at or after this UTC date} {--to= : Only rides scheduled before this UTC date} {--reprice : Recompute stored price_cents from the corrected mileage} {--dry-run : Show the changes without saving them}')]
+#[Signature('app:refresh-ride-distances {--ride=* : Ride ID to refresh; repeat the option for more rides} {--all : Refresh every ride, optionally limited by --from and --to} {--from= : Only rides scheduled at or after this UTC date} {--to= : Only rides scheduled before this UTC date} {--reprice : Deprecated; fares are now recalculated whenever coordinates change} {--dry-run : Show the changes without saving them}')]
 #[Description('Re-geocode ride addresses and refresh prices affected by wrong coordinates.')]
 class RefreshRideDistances extends Command
 {
     public function __construct(
         private readonly GeocodingService $geocoder,
         private readonly RideDistanceService $distanceService,
+        private readonly RidePriceService $prices,
     ) {
         parent::__construct();
     }
@@ -66,7 +68,7 @@ class RefreshRideDistances extends Command
             $ride->dropoff_lng = $newDropoff['lng'];
 
             $distance = $this->distanceService->forRide($ride);
-            $newPrice = $this->correctedPriceCents($ride, $distance);
+            $newPrice = $this->prices->calculate($ride);
 
             $coordinatesChanged = ! $this->samePoint($oldPickup, $newPickup)
                 || ! $this->samePoint($oldDropoff, $newDropoff);
@@ -147,20 +149,6 @@ class RefreshRideDistances extends Command
         }
 
         return $query->orderBy('scheduled_pickup_at')->get();
-    }
-
-    private function correctedPriceCents(Ride $ride, ?float $distance): ?int
-    {
-        if (! $this->option('reprice') || $distance === null) {
-            return null;
-        }
-
-        $rate = $ride->tenant?->mileage_rate_cents;
-        if ($rate === null) {
-            return null;
-        }
-
-        return (int) round($distance * (float) $rate);
     }
 
     /**

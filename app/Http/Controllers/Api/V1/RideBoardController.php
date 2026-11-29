@@ -98,11 +98,17 @@ class RideBoardController extends Controller
             ->limit($limit)
             ->get();
 
-        if (! $includeDistance) {
-            $rides->each(function (Ride $ride): void {
-                $ride->computeDistance = false;
-            });
-        }
+        $rides->each(function (Ride $ride) use ($includeDistance): void {
+            // The fare on the board is always the saved value; `include_distance`
+            // only controls the distance column, not pricing work per card.
+            $ride->computeDistance = $includeDistance;
+
+            // A fare without a driver has no home base in its circuit yet, so
+            // hide stale pre-assignment prices until dispatch assigns someone.
+            if ($ride->activeAssignment === null) {
+                $ride->price_cents = null;
+            }
+        });
 
         return response()->json([
             'by' => $by,

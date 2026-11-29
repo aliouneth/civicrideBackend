@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToTenant;
+use App\Services\RidePriceService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -38,6 +39,13 @@ class Ride extends Model
     /** Appended so every ride JSON carries it without controller changes. */
     protected $appends = ['total_distance_miles', 'price_cents'];
 
+    /** Changes to any of these make a stored fare stale. */
+    private const PRICE_FIELDS = [
+        'pickup_address', 'pickup_lat', 'pickup_lng',
+        'dropoff_address', 'dropoff_lat', 'dropoff_lng',
+        'trip_type', 'return_ride_id',
+    ];
+
     /**
      * Skips the geocode-backed distance computation when false: the board can
      * request rides without it (serve stored price_cents untouched instead).
@@ -65,17 +73,12 @@ class Ride extends Model
         return $this->totalDistanceMilesMemo;
     }
 
+    /**
+     * The saved fare is authoritative. Recalculation happens when the route,
+     * driver, or rate changes, so reads never have to do geocode-backed work.
+     */
     public function getPriceCentsAttribute(): ?int
     {
-        if ($this->computeDistance) {
-            $distance = $this->total_distance_miles;
-            $rate = $this->tenant?->mileage_rate_cents;
-
-            if ($distance !== null && $rate !== null) {
-                return (int) round($distance * $rate);
-            }
-        }
-
         $stored = $this->attributes['price_cents'] ?? null;
 
         return $stored !== null ? (int) $stored : null;
@@ -84,8 +87,17 @@ class Ride extends Model
     protected static function booted(): void
     {
         static::creating(function (Ride $ride): void {
-            if ($ride->price_cents === null && $ride->total_distance_miles !== null && $ride->tenant?->mileage_rate_cents !== null) {
-                $ride->price_cents = (int) round($ride->total_distance_miles * $ride->tenant->mileage_rate_cents);
+            // An explicit fare (including zero) is honoured; only a missing one
+            // is derived. Originals are not synced until after insert.
+            $attributes = $ride->getAttributes();
+            if (! array_key_exists('price_cents', $attributes) || $attributes['price_cents'] === null) {
+                app(RidePriceService::class)->apply($ride);
+            }
+        });
+
+        static::updating(function (Ride $ride): void {
+            if ($ride->isDirty(self::PRICE_FIELDS)) {
+                app(RidePriceService::class)->apply($ride);
             }
         });
     }

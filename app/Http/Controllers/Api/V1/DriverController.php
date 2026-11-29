@@ -8,6 +8,7 @@ use App\Models\DriverProfile;
 use App\Models\Ride;
 use App\Models\RideAttestation;
 use App\Services\RideAssignmentService;
+use App\Services\RidePriceService;
 use App\Support\UserTimezone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -18,7 +19,10 @@ class DriverController extends Controller
     /** Rides a driver still has to work: assigned, on the way, on board, or arrived. */
     private const OPEN_DRIVER_STATUSES = ['assigned', 'en_route', 'at_pickup', 'transporting', 'at_destination'];
 
-    public function __construct(private RideAssignmentService $assignments) {}
+    public function __construct(
+        private RideAssignmentService $assignments,
+        private RidePriceService $prices,
+    ) {}
 
     public function index(Request $request)
     {
@@ -219,6 +223,7 @@ class DriverController extends Controller
         }
         $data = $this->fillMissingHomeCoordinates($data);
         $profile->update($data);
+        $this->prices->recalculateForDriver($profile);
 
         return response()->json($profile->fresh());
     }
@@ -299,6 +304,10 @@ class DriverController extends Controller
         }
 
         $this->applyDriverUpdates($driverProfile, $data);
+
+        if ($driverProfile->wasChanged(['home_address', 'home_lat', 'home_lng'])) {
+            $this->prices->recalculateForDriver($driverProfile);
+        }
 
         return response()->json($driverProfile->load(['user', 'availability', 'activeAssignments']));
     }

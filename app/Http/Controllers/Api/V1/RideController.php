@@ -13,6 +13,7 @@ use App\Services\RideTransitionService;
 use App\Support\RideVisibility;
 use App\Support\UserTimezone;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -198,6 +199,14 @@ class RideController extends Controller
         $ride->setAttribute('gps_distance_miles', app(\App\Services\RideGpsDistanceService::class)->forRide($ride->id, $ride->tenant_id));
 
         return response()->json($ride);
+    }
+
+    /** Badge count for the dispatch review queue menu item. */
+    public function supportSubmissionCount(Request $request): JsonResponse
+    {
+        abort_unless($request->user()->canDo('rides.review_submissions'), 403);
+
+        return response()->json(['count' => Ride::submitted()->count()]);
     }
 
     /** Dispatch-only review queue for unreviewed Support Team submissions. */

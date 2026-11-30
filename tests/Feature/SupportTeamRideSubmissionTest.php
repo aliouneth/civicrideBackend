@@ -381,6 +381,21 @@ class SupportTeamRideSubmissionTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_the_review_queue_count_is_available_only_to_dispatch_reviewers(): void
+    {
+        $this->createSubmission($this->supportOne);
+        $this->createSubmission($this->supportTwo);
+
+        $this->actingAsUser($this->scheduler)
+            ->getJson('/api/v1/rides/support-submissions/count')
+            ->assertOk()
+            ->assertJsonPath('count', 2);
+
+        $this->actingAsUser($this->supportOne)
+            ->getJson('/api/v1/rides/support-submissions/count')
+            ->assertForbidden();
+    }
+
     public function test_dispatch_editing_preserves_submission_status_and_accept_requires_complete_details(): void
     {
         Event::fake([RideStatusUpdated::class]);

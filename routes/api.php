@@ -55,6 +55,7 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         Route::get('rides/board', [RideBoardController::class, 'index']);
         // Review queue: keep this before the {ride} binding so the literal
         // segment is never swallowed as a ride id.
+        Route::get('rides/support-submissions/count', [RideController::class, 'supportSubmissionCount']);
         Route::get('rides/support-submissions', [RideController::class, 'supportSubmissions']);
         Route::get('rides/{ride}', [RideController::class, 'show']);
         Route::patch('rides/{ride}', [RideController::class, 'update']);

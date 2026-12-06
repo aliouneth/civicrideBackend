@@ -63,10 +63,13 @@ class RideController extends Controller
     /**
      * Create a ride. With `recurrence`, expands into a series of concrete rides
      * sharing a series_key so the board, assignment and driver flow need no
-     * special-casing. A `roundtrip` ride either keeps its return on the one ride
-     * (`return_pickup_at`) or — with `split_return` — gains a linked return leg
-     * with the route swapped. Responds with the first occurrence plus
-     * series_size, and the return leg when one was created.
+     * special-casing.
+     *
+     * Every `roundtrip` is booked as two linked rides: the outbound plus a
+     * return leg with the route swapped, so each direction is executed and
+     * documented separately. Recurring roundtrips get one return per
+     * occurrence. Responds with the first occurrence, series_size, and the first
+     * occurrence's return leg.
      */
     public function store(StoreRideRequest $request)
     {
@@ -87,9 +90,8 @@ class RideController extends Controller
             ->all();
         unset($data['support_user_ids'], $data['recurrence']);
 
-        $split = (bool) ($data['split_return'] ?? false);
-        unset($data['split_return']);
         $data['trip_type'] ??= 'one_way';
+        $isRoundtrip = $data['trip_type'] === 'roundtrip';
 
         $isSubmission = $request->user()->isRole('support_team');
         $statusCode = $isSubmission ? 'submitted_by_support_team' : 'pending';
@@ -99,7 +101,7 @@ class RideController extends Controller
         // A series (or an outbound + return pair) is all-or-nothing: a
         // half-written booking would sit on the board missing its other half,
         // so commit or roll back.
-        [$first, $size, $return] = DB::transaction(function () use ($request, $data, $rule, $statusId, $seriesKey, $split, $timezone, $supportUserIds) {
+        [$first, $size, $return] = DB::transaction(function () use ($request, $data, $rule, $statusId, $seriesKey, $isRoundtrip, $timezone, $supportUserIds) {
             $base = [
                 ...$data,
                 'status_id' => $statusId,
@@ -109,9 +111,9 @@ class RideController extends Controller
                 'recurrence' => $rule,
             ];
 
-            $created = [];
+            $outbounds = [];
             $first = Ride::create([...$base, 'occurrence_index' => $rule ? 0 : null]);
-            $created[] = $first;
+            $outbounds[] = $first;
 
             $pickupAt = CarbonImmutable::parse($data['scheduled_pickup_at']);
             $rest = $rule
@@ -131,12 +133,19 @@ class RideController extends Controller
                     'scheduled_pickup_at' => $at,
                     'return_pickup_at' => $returnOffset !== null ? $at->addSeconds($returnOffset)->toDateTimeString() : null,
                 ]);
-                $created[] = $occurrence;
+                $outbounds[] = $occurrence;
             }
 
-            $return = $split ? $this->createReturnLeg($first) : null;
-            if ($return !== null) {
-                $created[] = $return;
+            // Every roundtrip is two linked rides, so the driver executes and
+            // documents the outbound and the return as separate jobs.
+            $created = $outbounds;
+            $return = null;
+            if ($isRoundtrip) {
+                foreach ($outbounds as $outbound) {
+                    $leg = $this->createReturnLeg($outbound);
+                    $created[] = $leg;
+                    $return ??= $leg;
+                }
             }
 
             // Every generated ride carries the same support contacts inside this
@@ -145,7 +154,7 @@ class RideController extends Controller
                 $ride->supportUsers()->syncWithPivotValues($supportUserIds, ['tenant_id' => $ride->tenant_id]);
             }
 
-            return [$first, 1 + count($rest), $return];
+            return [$first, count($outbounds), $return];
         });
 
         return response()->json([
@@ -156,7 +165,7 @@ class RideController extends Controller
     }
 
     /**
-     * The return half of a split roundtrip: same booking details, route swapped,
+     * The return half of a roundtrip: same booking details, route swapped,
      * picked up at the outbound's return time. An ordinary one-way ride otherwise.
      */
     private function createReturnLeg(Ride $outbound): Ride
@@ -295,6 +304,21 @@ class RideController extends Controller
 
             if (isset($data['scheduled_pickup_at']) && $outboundRide !== null) {
                 $outboundRide->update(['return_pickup_at' => $data['scheduled_pickup_at']]);
+            }
+
+            // Every roundtrip is a linked pair. An edit that turns a one-way
+            // ride into a roundtrip — or an older kept-as-one roundtrip that is
+            // only now being touched — gains its return leg here.
+            if ($outboundRide === null
+                && $ride->trip_type === 'roundtrip'
+                && $ride->return_ride_id === null
+                && $ride->return_pickup_at !== null
+                && $ride->return_pickup_at->greaterThan($ride->scheduled_pickup_at)) {
+                $leg = $this->createReturnLeg($ride);
+                $leg->supportUsers()->syncWithPivotValues(
+                    $ride->supportUsers()->pluck('users.id')->all(),
+                    ['tenant_id' => $ride->tenant_id],
+                );
             }
         });
 

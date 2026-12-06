@@ -116,11 +116,10 @@ class StoreRideRequest extends FormRequest
             'notes' => ['nullable', 'string', 'max:2000'],
             'price_cents' => ['nullable', 'integer', 'min:0'],
 
-            // Roundtrip: a return time is required; split_return decides whether
-            // the return becomes its own ride (swapped route) or stays on this one.
+            // Roundtrip: a return time is required. Every roundtrip is booked as
+            // an outbound plus a linked return ride (the route is swapped).
             'trip_type' => ['sometimes', 'string', Rule::in(['one_way', 'roundtrip'])],
             'return_pickup_at' => ['nullable', 'date', 'after:scheduled_pickup_at', 'required_if:trip_type,roundtrip'],
-            'split_return' => ['sometimes', 'boolean'],
 
             // Leaf types only. The all-or-nothing shape of `recurrence` is
             // enforced in after(): required_without on count/until would also
@@ -140,17 +139,9 @@ class StoreRideRequest extends FormRequest
     public function after(): array
     {
         return [function (Validator $validator): void {
-            if ($this->boolean('split_return') && $this->input('trip_type') !== 'roundtrip') {
-                $validator->errors()->add('split_return', 'Only a roundtrip ride can be split into a return trip.');
-            }
-
-            if ($this->boolean('split_return') && is_array($this->input('recurrence')) && $this->input('recurrence') !== []) {
-                $validator->errors()->add('split_return', 'A recurring roundtrip cannot be split yet — create the return as a separate booking.');
-            }
-
-            // A split return swaps the outbound route, so a minimal submission
+            // A return leg swaps the outbound route, so a minimal submission
             // must at least supply the destination before a return leg exists.
-            if ($this->isSupportSubmission() && $this->boolean('split_return')) {
+            if ($this->isSupportSubmission() && $this->input('trip_type') === 'roundtrip') {
                 foreach (['dropoff_address', 'dropoff_lat', 'dropoff_lng'] as $field) {
                     if (blank($this->input($field))) {
                         $validator->errors()->add($field, 'A destination is required to create a return leg.');

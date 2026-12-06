@@ -246,7 +246,6 @@ class SupportTeamRideSubmissionTest extends TestCase
                 ...$this->submissionPayload(),
                 'trip_type' => 'roundtrip',
                 'return_pickup_at' => '2026-11-10T11:00',
-                'split_return' => true,
             ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['dropoff_address', 'dropoff_lat', 'dropoff_lng']);
@@ -255,7 +254,6 @@ class SupportTeamRideSubmissionTest extends TestCase
             ...$this->completePayload(),
             'trip_type' => 'roundtrip',
             'return_pickup_at' => '2026-11-10T11:00',
-            'split_return' => true,
         ]);
 
         foreach ([$split['id'], $split['return_ride']['id']] as $rideId) {

@@ -88,9 +88,10 @@ class RideSeriesController extends Controller
     }
 
     /**
-     * Cancel every occurrence that has not reached a terminal state. Occurrences
-     * already completed or cancelled are left alone and reported back as skipped,
-     * so the dispatcher sees exactly what the action did.
+     * Cancel every occurrence that has not reached a terminal state, along with
+     * the linked return leg each one owns (returns live outside the series).
+     * Occurrences already completed or cancelled are left alone and reported
+     * back as skipped, so the dispatcher sees exactly what the action did.
      */
     public function cancel(Request $request, string $seriesKey)
     {
@@ -106,19 +107,30 @@ class RideSeriesController extends Controller
             $skipped = 0;
 
             foreach ($rides as $ride) {
+                $returnRide = $ride->returnRide;
+                $returnOpen = $returnRide !== null
+                    && ! in_array($returnRide->status->code, ['completed', 'cancelled'], true);
+
                 // en_route/picked_up can be cancelled per the lifecycle graph, but
                 // a ride already completed or cancelled cannot.
                 if (in_array($ride->status->code, ['completed', 'cancelled'], true)) {
                     $skipped++;
-
-                    continue;
+                } else {
+                    $this->transitions->transition($ride, 'cancelled', $request->user(), [
+                        'reason' => $data['reason'] ?? 'Cancelled with the rest of the series.',
+                        'series_key' => $seriesKey,
+                    ], cancelReturnRide: $returnOpen);
+                    $cancelled++;
                 }
 
-                $this->transitions->transition($ride, 'cancelled', $request->user(), [
-                    'reason' => $data['reason'] ?? 'Cancelled with the rest of the series.',
-                    'series_key' => $seriesKey,
-                ]);
-                $cancelled++;
+                // The return leg is a separate ride outside the series. Close it
+                // too when its outbound was already terminal and could not do it.
+                if ($returnOpen && in_array($ride->status->code, ['completed', 'cancelled'], true)) {
+                    $this->transitions->transition($returnRide, 'cancelled', $request->user(), [
+                        'reason' => $data['reason'] ?? 'Cancelled with the rest of the series.',
+                        'series_key' => $seriesKey,
+                    ]);
+                }
             }
 
             return [$cancelled, $skipped];
@@ -159,7 +171,12 @@ class RideSeriesController extends Controller
             $skipped = 0;
 
             foreach ($rides as $ride) {
-                if (in_array($ride->status->code, ['en_route', 'at_pickup', 'transporting', 'at_destination', 'completed', 'cancelled'], true)) {
+                $returnRide = $ride->returnRide;
+                $returnInMotion = $returnRide !== null
+                    && in_array($returnRide->status->code, ['en_route', 'at_pickup', 'transporting', 'at_destination', 'completed', 'cancelled'], true);
+
+                if (in_array($ride->status->code, ['en_route', 'at_pickup', 'transporting', 'at_destination', 'completed', 'cancelled'], true)
+                    || $returnInMotion) {
                     $skipped++;
 
                     continue;
@@ -174,6 +191,15 @@ class RideSeriesController extends Controller
                         ->setTimezone($timezone)->addDays($days)->utc();
                 }
                 $ride->save();
+
+                // The return leg is a separate ride outside the series; move it
+                // with its outbound so the pair never drifts apart.
+                if ($returnRide !== null) {
+                    $returnRide->scheduled_pickup_at = $returnRide->scheduled_pickup_at->copy()
+                        ->setTimezone($timezone)->addDays($days)->utc();
+                    $returnRide->save();
+                }
+
                 $shifted++;
             }
 
@@ -206,7 +232,7 @@ class RideSeriesController extends Controller
     private function seriesQuery(string $seriesKey, User $user): Builder
     {
         // Ride is tenant-scoped, so a foreign series key simply matches nothing.
-        return Ride::with(['status', 'activeAssignment.driver.user'])
+        return Ride::with(['status', 'activeAssignment.driver.user', 'returnRide.status'])
             ->visibleTo($user)
             ->where('series_key', $seriesKey)
             ->orderBy('scheduled_pickup_at')

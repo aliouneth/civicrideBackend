@@ -180,7 +180,6 @@ class RoundtripAssignmentTest extends TestCase
             'scheduled_pickup_at' => $pickup->format('Y-m-d\TH:i'),
             'trip_type' => 'roundtrip',
             'return_pickup_at' => $returnAt->format('Y-m-d\TH:i'),
-            'split_return' => true,
         ])->assertCreated();
 
         $outbound = Ride::findOrFail($response->json('id'));

@@ -15,6 +15,7 @@ use App\Services\RideAssignmentService;
 use App\Services\RidePriceService;
 use App\Services\SecurityAuditLogger;
 use App\Support\UserTimezone;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
@@ -635,6 +636,7 @@ class DriverController extends Controller
             : DriverProfile::with('user')->findOrFail((int) ($data['driver_profile_id'] ?? 0));
 
         $rides = Ride::with(['status', 'activeAssignment.driver'])
+            ->withExists('outboundRide')
             ->visibleTo($request->user())
             ->whereHas('assignments', fn ($q) => $q
                 ->where('driver_profile_id', $profile->id)
@@ -660,21 +662,33 @@ class DriverController extends Controller
                 'rides' => $rides->count(),
                 'completed' => $completed->count(),
                 'cancelled' => $rides->filter(fn (Ride $ride) => $ride->status?->code === 'cancelled')->count(),
-                'attested' => $rides->filter(fn (Ride $ride) => $attestedAt->has($ride->id))->count(),
+                'attestable' => $rides->filter(fn (Ride $ride) => $ride->isAttestable())->count(),
+                'attested' => $rides->filter(fn (Ride $ride) => $ride->isAttestable() && $attestedAt->has($ride->id))->count(),
             'fare_cents' => $completed->sum('price_cents'),
             'distance_miles' => round((float) $rides->sum('total_distance_miles'), 1),
             'mileage_claimed' => round((float) $rides->sum('mileage_claimed'), 1),
             'mileage_claimed_miles' => round((float) $rides->sum('mileage_claimed'), 1),
             ],
-            'rides' => $rides->map(fn (Ride $ride) => $ride->toArray() + [
-                'attested_at' => $attestedAt->get($ride->id)?->attested_at?->toISOString(),
-            ])->values(),
+            'rides' => $rides->map(function (Ride $ride) use ($attestedAt): array {
+                return $ride->makeHidden('outbound_ride_exists')->toArray() + [
+                    // A ride that cannot be claimed must not read as attested,
+                    // even if a row from before this rule exists.
+                    'attested_at' => $ride->isAttestable()
+                        ? $attestedAt->get($ride->id)?->attested_at?->toISOString()
+                        : null,
+                    'is_return_leg' => $ride->isReturnLeg(),
+                    'is_attestable' => $ride->isAttestable(),
+                ];
+            })->values(),
         ]);
     }
 
     /**
-     * Batch-attest rides from a report. Only completed/cancelled rides are
-     * attestable; others are silently skipped. Idempotent per ride.
+     * Batch-attest rides from a report. Only rides that could actually be
+     * claimed are attestable (completed trips and their own cancelled trips);
+     * a cancelled return leg is skipped because it was closed with its
+     * outbound and never driven. Everything else is silently skipped.
+     * Idempotent per ride.
      */
     public function attestRides(Request $request)
     {
@@ -691,7 +705,11 @@ class DriverController extends Controller
             ->whereHas('assignments', fn ($q) => $q
                 ->where('driver_profile_id', $profile->id)
                 ->whereNull('unassigned_at'))
-            ->whereHas('status', fn ($q) => $q->whereIn('code', ['completed', 'cancelled']))
+            ->where(fn (Builder $query) => $query
+                ->whereHas('status', fn (Builder $status) => $status->where('code', 'completed'))
+                ->orWhere(fn (Builder $query) => $query
+                    ->whereHas('status', fn (Builder $status) => $status->where('code', 'cancelled'))
+                    ->whereDoesntHave('outboundRide')))
             ->get();
 
         $attested = 0;
@@ -730,6 +748,12 @@ class DriverController extends Controller
 
         $query = RideAttestation::with(['ride.status', 'ride.events.toStatus', 'driverProfile.user'])
             ->where('tenant_id', app('tenant')->id)
+            // A cancelled return leg is not claimable: it was closed with its
+            // outbound, so it can never be reimbursed even if an old row exists.
+            ->whereHas('ride', fn (Builder $query) => $query
+                ->where(fn (Builder $query) => $query
+                    ->whereHas('status', fn (Builder $status) => $status->where('code', '!=', 'cancelled'))
+                    ->orWhereDoesntHave('outboundRide')))
             ->when($data['month'] ?? null, function ($q, string $month) use ($timezone): void {
                 [$from, $to] = UserTimezone::monthBounds($timezone, $month);
                 $q->where('attested_at', '>=', $from)->where('attested_at', '<', $to);

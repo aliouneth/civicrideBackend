@@ -126,6 +126,36 @@ class Ride extends Model
         return $this->hasOne(Ride::class, 'return_ride_id');
     }
 
+    /** True when another ride points at this one as its split return leg. */
+    public function isReturnLeg(): bool
+    {
+        // Reports preload the answer with withExists() to avoid a query per row.
+        if (array_key_exists('outbound_ride_exists', $this->attributes)) {
+            return (bool) $this->attributes['outbound_ride_exists'];
+        }
+
+        if ($this->relationLoaded('outboundRide')) {
+            return $this->outboundRide !== null;
+        }
+
+        return $this->outboundRide()->exists();
+    }
+
+    /**
+     * Completed trips are always claimable. A cancelled trip is only claimable
+     * when it stood on its own: a cancelled return leg was closed alongside the
+     * outbound it belonged to, so no service was driven and it must not be
+     * attested or paid.
+     */
+    public function isAttestable(): bool
+    {
+        return match ($this->status?->code) {
+            'completed' => true,
+            'cancelled' => ! $this->isReturnLeg(),
+            default => false,
+        };
+    }
+
     public function scopeInSeries($query, string $seriesKey)
     {
         return $query->where('series_key', $seriesKey);

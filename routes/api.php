@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\RideSeriesController;
 use App\Http\Controllers\Api\V1\SecurityEventController;
 use App\Http\Controllers\Api\V1\TenantController;
 use App\Http\Controllers\Api\V1\UserController;
+use App\Http\Controllers\Api\V1\VehicleController;
 use App\Http\Middleware\BlockUntilPasswordChanged;
 use App\Http\Middleware\RequirePlatformAdmin;
 use Illuminate\Support\Facades\Route;
@@ -40,8 +41,14 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
                     ->orWhere('slug', 'like', '%'.$search.'%');
             });
         }
-        $tenants = $query->orderBy('name')->get(['id', 'name', 'slug']);
-        return response()->json($tenants);
+        $tenants = $query->with('settings:id,tenant_id,agency_owns_fleet')->orderBy('name')->get(['id', 'name', 'slug']);
+
+        return response()->json($tenants->map(fn (\App\Models\Tenant $tenant): array => [
+            'id' => $tenant->id,
+            'name' => $tenant->name,
+            'slug' => $tenant->slug,
+            'agency_owns_fleet' => (bool) $tenant->settings?->agency_owns_fleet,
+        ])->values());
     });
 
     Route::middleware(['auth:sanctum', BlockUntilPasswordChanged::class])->group(function () {
@@ -113,6 +120,13 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         // Tenant
         Route::get('tenant', [TenantController::class, 'show']);
         Route::patch('tenant/settings', [TenantController::class, 'updateSettings']);
+
+        // Agency fleet vehicles (opt-in per tenant via tenant settings).
+        Route::get('vehicles', [VehicleController::class, 'index']);
+        Route::post('vehicles', [VehicleController::class, 'store']);
+        Route::get('vehicles/{vehicle}', [VehicleController::class, 'show']);
+        Route::patch('vehicles/{vehicle}', [VehicleController::class, 'update']);
+        Route::delete('vehicles/{vehicle}', [VehicleController::class, 'destroy']);
 
         // Recurring ride series
         Route::get('ride-series', [RideSeriesController::class, 'index']);

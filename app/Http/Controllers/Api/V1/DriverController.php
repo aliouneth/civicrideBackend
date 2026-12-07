@@ -7,12 +7,20 @@ use App\Http\Requests\UpdateAvailabilityRequest;
 use App\Models\DriverProfile;
 use App\Models\Ride;
 use App\Models\RideAttestation;
+use App\Models\Role;
+use App\Models\Tenant;
+use App\Models\User;
+use App\Models\Vehicle;
 use App\Services\RideAssignmentService;
 use App\Services\RidePriceService;
+use App\Services\SecurityAuditLogger;
 use App\Support\UserTimezone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class DriverController extends Controller
 {
@@ -26,7 +34,7 @@ class DriverController extends Controller
 
     public function index(Request $request)
     {
-        $query = DriverProfile::with(['user', 'availability'])
+        $query = DriverProfile::with(['user', 'availability', 'defaultVehicle'])
             ->withCount('activeAssignments')
             ->when($request->q, fn ($q, $term) => $q->whereHas('user', fn ($u) => $u->whereRaw("name LIKE ?", ["%{$term}%"])))
             ->orderBy('id');
@@ -40,7 +48,7 @@ class DriverController extends Controller
 
     public function show(DriverProfile $driverProfile)
     {
-        return response()->json($driverProfile->load(['user', 'documents', 'availability']));
+        return response()->json($driverProfile->load(['user', 'documents', 'availability', 'defaultVehicle']));
     }
 
     /** Save a driver's latest position during an assigned trip. */
@@ -143,18 +151,31 @@ class DriverController extends Controller
     {
         $profile = $request->user()->driverProfile()->firstOrFail();
 
+        // Fleet agencies provide the car, so the personal-vehicle fields are optional.
+        $vehicleRequired = app('tenant')->settings?->agency_owns_fleet ? 'nullable' : 'required';
+
         $data = $request->validate([
             'license_number' => ['required', 'string', 'max:64'],
             'license_expiry' => ['required', 'date', 'after:today'],
-            'vehicle_make' => ['required', 'string', 'max:64'],
-            'vehicle_model' => ['required', 'string', 'max:64'],
-            'vehicle_year' => ['required', 'integer', 'min:2000', 'max:2030'],
-            'vehicle_color' => ['required', 'string', 'max:32'],
-            'vehicle_plate' => ['required', 'string', 'max:16'],
+            'vehicle_make' => [$vehicleRequired, 'string', 'max:64'],
+            'vehicle_model' => [$vehicleRequired, 'string', 'max:64'],
+            'vehicle_year' => [$vehicleRequired, 'integer', 'min:2000', 'max:2030'],
+            'vehicle_color' => [$vehicleRequired, 'string', 'max:32'],
+            'vehicle_plate' => [$vehicleRequired, 'string', 'max:16'],
             'seats' => ['sometimes', 'integer', 'min:1', 'max:30'],
         ]);
 
-        $profile->update([...$data, 'onboarding_status' => 'documents_pending']);
+        $profile->update([
+            'license_number' => $data['license_number'],
+            'license_expiry' => $data['license_expiry'],
+            'vehicle_make' => $data['vehicle_make'] ?? null,
+            'vehicle_model' => $data['vehicle_model'] ?? null,
+            'vehicle_year' => $data['vehicle_year'] ?? null,
+            'vehicle_color' => $data['vehicle_color'] ?? null,
+            'vehicle_plate' => $data['vehicle_plate'] ?? null,
+            'seats' => $data['seats'] ?? $profile->seats,
+            'onboarding_status' => 'documents_pending',
+        ]);
 
         return response()->json($profile->fresh());
     }
@@ -228,49 +249,104 @@ class DriverController extends Controller
         return response()->json($profile->fresh());
     }
 
-    /** Add a new driver profile (platform admin only). */
+    /**
+     * Add a driver to the agency. Supervisors, admins and schedulers create the
+     * account with a one-time temporary password that they hand to the driver;
+     * the first login forces a password change (same policy as user invites).
+     * Platform admins must name the target agency in `agency_id`.
+     */
     public function store(Request $request)
     {
+        abort_unless($request->user()->canDo('drivers.create'), 403);
+
+        $tenant = $this->resolveDriverTenant($request);
+
+        // Vehicle details are optional: onboarding is progressive and a fleet
+        // agency may not have assigned a car yet. They can be filled in later.
         $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'email', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:32'],
             'home_address' => ['required', 'string', 'max:255'],
             'home_lat' => ['nullable', 'numeric', 'between:-90,90'],
             'home_lng' => ['nullable', 'numeric', 'between:-180,180'],
-            'onboarding_status' => ['sometimes', 'required', 'string', 'in:pending,approved,suspended'],
+            'vehicle_make' => ['nullable', 'string', 'max:64'],
+            'vehicle_model' => ['nullable', 'string', 'max:64'],
+            'vehicle_year' => ['nullable', 'integer', 'min:1990', 'max:'.(now()->year + 1)],
+            'vehicle_color' => ['nullable', 'string', 'max:32'],
+            'vehicle_plate' => ['nullable', 'string', 'max:16'],
+            'seats' => ['nullable', 'integer', 'min:1', 'max:30'],
+            'license_number' => ['nullable', 'string', 'max:64'],
+            'license_expiry' => ['nullable', 'date'],
+            'onboarding_status' => ['sometimes', 'string', 'in:pending,approved,suspended'],
         ]);
+
+        if (User::where('tenant_id', $tenant->id)->where('email', $data['email'])->exists()) {
+            throw ValidationException::withMessages([
+                'email' => ['A user with this email already exists in this agency.'],
+            ]);
+        }
+
         $data = $this->fillMissingHomeCoordinates($data);
+        $driverRole = Role::where('tenant_id', $tenant->id)->where('name', 'driver')->firstOrFail();
+        $status = $data['onboarding_status'] ?? 'pending';
+        $temporaryPassword = Str::random(16);
 
-        $user = $request->user()->driverProfile()->firstOrFail()->user;
-        // Create a new user+driver profile under the same tenant
-        $tenant = $request->user()->tenant;
-
-        $newUser = $tenant->users()->create([
-            'name' => $data['home_address'], // placeholder; we'll set name below
-            'email' => strtolower(uniqid()) . '@test.local', // temporary
-            'is_active' => true,
-            'role_id' => $tenant->roles()->where('name', 'supervisor')->value('id'),
+        $user = User::create([
+            'tenant_id' => $tenant->id,
+            'role_id' => $driverRole->id,
+            'name' => $data['name'],
+            'email' => $data['email'],
+            'phone' => $data['phone'] ?? null,
+            'password' => $temporaryPassword,
+            'must_change_password' => true,
         ]);
 
-        $newProfile = $newUser->driverProfile()->create([
+        $profile = $user->driverProfile()->create([
             'tenant_id' => $tenant->id,
-            'user_id' => $newUser->id,
+            'license_number' => $data['license_number'] ?? null,
+            'license_expiry' => $data['license_expiry'] ?? null,
+            'vehicle_make' => $data['vehicle_make'] ?? null,
+            'vehicle_model' => $data['vehicle_model'] ?? null,
+            'vehicle_year' => $data['vehicle_year'] ?? null,
+            'vehicle_color' => $data['vehicle_color'] ?? null,
+            'vehicle_plate' => $data['vehicle_plate'] ?? null,
+            'seats' => $data['seats'] ?? 4,
             'home_address' => $data['home_address'],
             'home_lat' => $data['home_lat'] ?? null,
             'home_lng' => $data['home_lng'] ?? null,
-            'onboarding_status' => $data['onboarding_status'] ?? 'pending',
-            'vehicle_make' => '',
-            'vehicle_model' => '',
-            'vehicle_year' => null,
-            'vehicle_color' => '',
-            'vehicle_plate' => '',
-            'seats' => 1,
-            'license_number' => '',
-            'license_expiry' => null,
+            'onboarding_status' => $status,
+            'approved_at' => $status === 'approved' ? now() : null,
+            'approved_by' => $status === 'approved' ? $request->user()->id : null,
         ]);
 
-        return response()->json(
-            $newProfile->load(['user', 'availability', 'activeAssignments']),
-            201
+        // Audit trail; the temporary password is deliberately NOT recorded.
+        SecurityAuditLogger::record(
+            'driver.created',
+            $request,
+            actor: $request->user(),
+            subject: $user,
+            context: ['onboarding_status' => $status],
         );
+
+        return response()->json([
+            'driver' => $profile->load(['user', 'availability', 'activeAssignments', 'defaultVehicle']),
+            'temporary_password' => $temporaryPassword,
+        ], 201);
+    }
+
+    /** The tenant the new driver belongs to: request tenant, or agency_id for platform admins. */
+    private function resolveDriverTenant(Request $request): Tenant
+    {
+        if (! $request->user()->is_platform_admin) {
+            return app('tenant');
+        }
+
+        $request->validate([
+            'agency_id' => ['required', 'integer', 'exists:tenants,id'],
+        ]);
+
+        return Tenant::findOrFail($request->integer('agency_id'));
     }
 
     /** Update a driver profile (agency/admin editing any driver in the tenant). */
@@ -293,8 +369,32 @@ class DriverController extends Controller
             'seats' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:30'],
             'license_number' => ['sometimes', 'nullable', 'string', 'max:64'],
             'license_expiry' => ['sometimes', 'nullable', 'date'],
+            'default_vehicle_id' => [
+                'sometimes', 'nullable', 'integer',
+                Rule::exists('vehicles', 'id')->where('tenant_id', app()->bound('tenant') ? app('tenant')->id : null),
+            ],
             'onboarding_status' => ['sometimes', 'string', 'in:pending,approved,suspended'],
         ]);
+
+        if (array_key_exists('default_vehicle_id', $data) && $data['default_vehicle_id'] !== null) {
+            $vehicle = Vehicle::whereKey($data['default_vehicle_id'])->first();
+
+            if (! $vehicle?->isActive()) {
+                throw ValidationException::withMessages([
+                    'default_vehicle_id' => ['Only active fleet vehicles can be assigned.'],
+                ]);
+            }
+
+            $taken = DriverProfile::where('default_vehicle_id', $vehicle->id)
+                ->whereKeyNot($driverProfile->id)
+                ->exists();
+
+            if ($taken) {
+                throw ValidationException::withMessages([
+                    'default_vehicle_id' => ['That vehicle is already assigned to another driver.'],
+                ]);
+            }
+        }
 
         if (isset($data['home_address']) && $data['home_address'] !== $driverProfile->home_address) {
             unset($data['home_lat'], $data['home_lng']);
@@ -309,7 +409,7 @@ class DriverController extends Controller
             $this->prices->recalculateForDriver($driverProfile);
         }
 
-        return response()->json($driverProfile->load(['user', 'availability', 'activeAssignments']));
+        return response()->json($driverProfile->load(['user', 'availability', 'activeAssignments', 'defaultVehicle']));
     }
 
     /** Driver edits their own account (PUT /drivers/me). */
@@ -335,7 +435,7 @@ class DriverController extends Controller
 
         $this->applyDriverUpdates($driverProfile, $data);
 
-        return response()->json($driverProfile->load(['user', 'availability', 'activeAssignments']));
+        return response()->json($driverProfile->load(['user', 'availability', 'activeAssignments', 'defaultVehicle']));
     }
 
     private function applyDriverUpdates(DriverProfile $driverProfile, array $data): void
@@ -378,6 +478,9 @@ class DriverController extends Controller
         }
         if (array_key_exists('onboarding_status', $data)) {
             $driverProfile->onboarding_status = $data['onboarding_status'];
+        }
+        if (array_key_exists('default_vehicle_id', $data)) {
+            $driverProfile->default_vehicle_id = $data['default_vehicle_id'];
         }
 
         $driverProfile->save();
@@ -442,7 +545,7 @@ class DriverController extends Controller
         $timezone = UserTimezone::fromRequest($request);
         [$dayStart, $dayEnd] = UserTimezone::dayBounds($timezone);
 
-        $rides = Ride::with(['status', 'events', 'activeAssignment.driver.user'])
+        $rides = Ride::with(['status', 'events', 'activeAssignment.driver.user', 'activeAssignment.vehicle'])
             ->visibleTo($request->user())
             ->whereHas('assignments', fn ($q) => $q
                 ->where('driver_profile_id', $profile->id)

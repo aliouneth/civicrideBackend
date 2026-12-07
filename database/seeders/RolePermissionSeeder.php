@@ -16,7 +16,10 @@ class RolePermissionSeeder extends Seeder
         'users.invite'       => ['supervisor', 'admin'],
         'users.manage'       => ['supervisor', 'admin'],
         'drivers.approve'    => ['supervisor', 'admin'],
+        'drivers.create'     => ['supervisor', 'admin', 'scheduler'],
         'drivers.view'       => ['supervisor', 'admin', 'scheduler'],
+        'vehicles.view'      => ['supervisor', 'admin', 'scheduler'],
+        'vehicles.manage'    => ['supervisor', 'admin', 'scheduler'],
         'rides.create'       => ['supervisor', 'admin', 'scheduler', 'support_team'],
         'rides.update'       => ['supervisor', 'admin', 'scheduler'], // correct details while not yet in motion
         'rides.view'         => ['supervisor', 'admin', 'scheduler', 'driver', 'support_team'],

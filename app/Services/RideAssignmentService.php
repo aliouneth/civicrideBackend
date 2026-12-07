@@ -7,6 +7,7 @@ use App\Models\Notification;
 use App\Models\Ride;
 use App\Models\RideAssignment;
 use App\Models\User;
+use App\Models\Vehicle;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -67,6 +68,7 @@ class RideAssignmentService
         $this->assertRideAssignable($ride);
         $this->assertDriverEligible($driver);
         $this->assertNoOverlap($driver, $ride, $overlapExclusions);
+        $vehicle = $this->resolveVehicle($driver);
 
         // Close any previous open assignment (re-assignment case).
         $ride->assignments()
@@ -75,6 +77,7 @@ class RideAssignmentService
 
         $assignment = $ride->assignments()->create([
             'driver_profile_id' => $driver->id,
+            'vehicle_id' => $vehicle?->id,
             'assigned_by' => $actor->id,
             'assigned_at' => now(),
             'self_assigned' => $selfAssigned,
@@ -107,7 +110,7 @@ class RideAssignmentService
             ]);
         }
 
-        return $assignment->fresh(['ride.status', 'driver.user']);
+        return $assignment->fresh(['ride.status', 'driver.user', 'vehicle']);
     }
 
     public function unassign(Ride $ride, User $actor, ?string $reason = null): Ride
@@ -172,6 +175,33 @@ class RideAssignmentService
                 'driver' => ['Driver is not approved or is deactivated.'],
             ]);
         }
+    }
+
+    /**
+     * The agency vehicle the driver takes, snapshotted onto the assignment.
+     * Drivers without a fleet vehicle keep using their own car (null).
+     */
+    private function resolveVehicle(DriverProfile $driver): ?Vehicle
+    {
+        if ($driver->default_vehicle_id === null) {
+            return null;
+        }
+
+        $vehicle = Vehicle::whereKey($driver->default_vehicle_id)
+            ->where('tenant_id', $driver->tenant_id)
+            ->first();
+
+        if ($vehicle === null) {
+            return null;
+        }
+
+        if (! $vehicle->isActive()) {
+            throw ValidationException::withMessages([
+                'vehicle' => ['The assigned fleet vehicle is not active.'],
+            ]);
+        }
+
+        return $vehicle;
     }
 
     /**

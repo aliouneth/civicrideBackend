@@ -39,7 +39,7 @@ class RideController extends Controller
         $timezone = UserTimezone::fromRequest($request);
         [$dayStart] = UserTimezone::dayBounds($timezone);
 
-        $query = Ride::with(['status', 'activeAssignment.driver.user'])
+        $query = Ride::with(['status', 'activeAssignment.driver.user', 'activeAssignment.vehicle'])
             ->visibleTo($request->user())
             ->when($request->status, fn ($q, $code) => $q->whereHas('status', fn ($s) => $s->where('code', $code)))
             ->when($request->driver_profile_id, fn ($q, $id) => $q->whereHas(
@@ -202,8 +202,8 @@ class RideController extends Controller
         abort_unless(RideVisibility::canView($request->user(), $ride), 403);
 
         $ride->load([
-            'status', 'requester', 'assignments.driver.user', 'events.toStatus', 'events.actor',
-            'returnRide.status', 'outboundRide.status', 'supportUsers',
+            'status', 'requester', 'assignments.driver.user', 'assignments.vehicle', 'activeAssignment.vehicle',
+            'events.toStatus', 'events.actor', 'returnRide.status', 'outboundRide.status', 'supportUsers',
         ]);
         $ride->setAttribute('gps_distance_miles', app(\App\Services\RideGpsDistanceService::class)->forRide($ride->id, $ride->tenant_id));
 

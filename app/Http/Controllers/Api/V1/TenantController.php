@@ -21,6 +21,7 @@ class TenantController extends Controller
             'mileage_rate_cents' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'string', 'size:3'],
+            'agency_owns_fleet' => ['sometimes', 'boolean'],
             'supervisor.name' => ['required', 'string', 'max:255'],
             'supervisor.email' => ['required', 'email'],
             'supervisor.password' => ['required', 'string', Password::min(10)->letters()->numbers(), 'confirmed'],
@@ -40,6 +41,7 @@ class TenantController extends Controller
             'password' => $data['supervisor']['password'],
             'timezone' => $data['timezone'] ?? 'UTC',
             'currency' => $data['currency'] ?? 'USD',
+            'agency_owns_fleet' => $data['agency_owns_fleet'] ?? false,
         ]);
 
         SecurityAuditLogger::record('tenant.created', $request, subject: $tenant, context: ['slug' => $tenant->slug]);
@@ -55,11 +57,14 @@ class TenantController extends Controller
     /** Dispatch rules, timezone, service area — owner/admin only. */
     public function updateSettings(Request $request)
     {
+        abort_unless($request->user()->canDo('tenants.settings'), 403);
+
         $data = $request->validate([
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'string', 'size:3'],
             'allow_driver_self_assignment' => ['sometimes', 'boolean'],
             'allow_support_team_ride_submission' => ['sometimes', 'boolean'],
+            'agency_owns_fleet' => ['sometimes', 'boolean'],
             'auto_suggest_nearest_driver' => ['sometimes', 'boolean'],
             'max_rides_per_driver_per_day' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'service_area_geojson' => ['nullable', 'array'],

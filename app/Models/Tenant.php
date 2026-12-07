@@ -44,6 +44,7 @@ class Tenant extends Model
             $this->settings()->create([
                 'timezone' => $supervisor['timezone'] ?? 'UTC',
                 'currency' => $supervisor['currency'] ?? 'USD',
+                'agency_owns_fleet' => $supervisor['agency_owns_fleet'] ?? false,
             ]);
 
             RolePermissionSeeder::seedTenantRoles($this);

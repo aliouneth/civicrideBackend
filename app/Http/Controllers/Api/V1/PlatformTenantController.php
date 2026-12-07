@@ -54,6 +54,7 @@ class PlatformTenantController extends Controller
             'mileage_rate_cents' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'string', 'size:3'],
+            'agency_owns_fleet' => ['sometimes', 'boolean'],
             'supervisor.name' => ['required', 'string', 'max:255'],
             'supervisor.email' => ['required', 'email'],
             'supervisor.password' => ['required', 'string', Password::min(10)->letters()->numbers(), 'confirmed'],
@@ -73,6 +74,7 @@ class PlatformTenantController extends Controller
             'password' => $data['supervisor']['password'],
             'timezone' => $data['timezone'] ?? 'UTC',
             'currency' => $data['currency'] ?? 'USD',
+            'agency_owns_fleet' => $data['agency_owns_fleet'] ?? false,
         ]);
 
         SecurityAuditLogger::record('tenant.created', $request, actor: $request->user(), subject: $tenant, context: ['slug' => $tenant->slug]);
@@ -99,12 +101,13 @@ class PlatformTenantController extends Controller
         }
 
         if (isset($data['timezone']) || isset($data['currency']) || isset($data['allow_driver_self_assignment'])
-            || isset($data['allow_support_team_ride_submission'])) {
+            || isset($data['allow_support_team_ride_submission']) || isset($data['agency_owns_fleet'])) {
             $tenant->settings()->update(array_filter([
                 'timezone' => $data['timezone'] ?? null,
                 'currency' => $data['currency'] ?? null,
                 'allow_driver_self_assignment' => $data['allow_driver_self_assignment'] ?? null,
                 'allow_support_team_ride_submission' => $data['allow_support_team_ride_submission'] ?? null,
+                'agency_owns_fleet' => $data['agency_owns_fleet'] ?? null,
             ], fn ($v) => $v !== null));
         }
 

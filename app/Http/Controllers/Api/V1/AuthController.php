@@ -17,17 +17,22 @@ class AuthController extends Controller
     /** Self-registration creates a driver in the resolved tenant. */
     public function register(Request $request)
     {
+        $tenant = app()->bound('tenant') ? app('tenant') : null;
+
+        // Fleet agencies provide the car, so a driver's own vehicle is optional.
+        $vehicleRequired = $tenant?->settings?->agency_owns_fleet ? 'nullable' : 'required';
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:32'],
             'license_number' => ['required', 'string', 'max:64'],
             'license_expiry' => ['required', 'date', 'after:today'],
-            'vehicle_make' => ['required', 'string', 'max:64'],
-            'vehicle_model' => ['required', 'string', 'max:64'],
-            'vehicle_year' => ['required', 'integer', 'min:1990', 'max:' . (now()->year + 1)],
-            'vehicle_color' => ['required', 'string', 'max:32'],
-            'vehicle_plate' => ['required', 'string', 'max:16'],
+            'vehicle_make' => [$vehicleRequired, 'string', 'max:64'],
+            'vehicle_model' => [$vehicleRequired, 'string', 'max:64'],
+            'vehicle_year' => [$vehicleRequired, 'integer', 'min:1990', 'max:' . (now()->year + 1)],
+            'vehicle_color' => [$vehicleRequired, 'string', 'max:32'],
+            'vehicle_plate' => [$vehicleRequired, 'string', 'max:16'],
             'home_address' => ['nullable', 'string', 'max:255'],
             'home_lat' => ['nullable', 'numeric', 'between:-90,90'],
             'home_lng' => ['nullable', 'numeric', 'between:-180,180'],
@@ -37,8 +42,8 @@ class AuthController extends Controller
 
         $this->verifyTurnstile($request->input('turnstile_token'));
 
-        $tenant = app()->bound('tenant') ? app('tenant') : null;
         abort_if($tenant === null, 400, 'Tenant context required for registration.');
+
         if (User::where('tenant_id', $tenant->id)->where('email', $data['email'])->exists()) {
             throw ValidationException::withMessages(['email' => ['Email already registered in this agency.']]);
         }
@@ -65,11 +70,11 @@ class AuthController extends Controller
         $user->driverProfile()->create([
             'license_number' => $data['license_number'],
             'license_expiry' => $data['license_expiry'],
-            'vehicle_make' => $data['vehicle_make'],
-            'vehicle_model' => $data['vehicle_model'],
-            'vehicle_year' => $data['vehicle_year'],
-            'vehicle_color' => $data['vehicle_color'],
-            'vehicle_plate' => $data['vehicle_plate'],
+            'vehicle_make' => $data['vehicle_make'] ?? null,
+            'vehicle_model' => $data['vehicle_model'] ?? null,
+            'vehicle_year' => $data['vehicle_year'] ?? null,
+            'vehicle_color' => $data['vehicle_color'] ?? null,
+            'vehicle_plate' => $data['vehicle_plate'] ?? null,
             'home_address' => $data['home_address'] ?? null,
             'home_lat' => $data['home_lat'] ?? null,
             'home_lng' => $data['home_lng'] ?? null,
@@ -122,7 +127,7 @@ class AuthController extends Controller
             $tenantSlug = $user->tenant?->slug;
         }
 
-        $user = $user->load(['role', 'tenant', 'driverProfile']);
+        $user = $user->load(['role', 'tenant', 'driverProfile.defaultVehicle']);
         $onboardingStatus = $user->driverProfile?->onboarding_status ?? 'applied';
 
         SecurityAuditLogger::record('auth.login', $request, actor: $user, context: ['tenant' => $tenantSlug]);
@@ -188,7 +193,7 @@ class AuthController extends Controller
 
     public function me(Request $request)
     {
-        return response()->json($request->user()->load(['role', 'tenant', 'driverProfile.availability', 'driverProfile.documents']));
+        return response()->json($request->user()->load(['role', 'tenant', 'driverProfile.availability', 'driverProfile.documents', 'driverProfile.defaultVehicle']));
     }
 
     /** Token ability = role name, so stateless gates can read it without a DB hit. */

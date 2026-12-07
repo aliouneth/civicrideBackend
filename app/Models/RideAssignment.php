@@ -12,7 +12,7 @@ class RideAssignment extends Model
     public $timestamps = false;
 
     protected $fillable = [
-        'tenant_id', 'ride_id', 'driver_profile_id', 'assigned_by',
+        'tenant_id', 'ride_id', 'driver_profile_id', 'vehicle_id', 'assigned_by',
         'assigned_at', 'unassigned_at', 'unassign_reason', 'self_assigned',
     ];
 
@@ -33,6 +33,12 @@ class RideAssignment extends Model
     public function driver()
     {
         return $this->belongsTo(DriverProfile::class, 'driver_profile_id');
+    }
+
+    /** Fleet vehicle used for this assignment (null = driver's own car). */
+    public function vehicle()
+    {
+        return $this->belongsTo(Vehicle::class);
     }
 
     public function assigner()

@@ -13,6 +13,7 @@ class TenantSetting extends Model
         'tenant_id', 'timezone', 'currency', 'allow_driver_self_assignment',
         'auto_suggest_nearest_driver', 'max_rides_per_driver_per_day',
         'service_area_geojson', 'allow_support_team_ride_submission',
+        'agency_owns_fleet',
     ];
 
     protected function casts(): array
@@ -20,6 +21,7 @@ class TenantSetting extends Model
         return [
             'allow_driver_self_assignment' => 'boolean',
             'allow_support_team_ride_submission' => 'boolean',
+            'agency_owns_fleet' => 'boolean',
             'auto_suggest_nearest_driver' => 'boolean',
             'service_area_geojson' => 'array',
         ];

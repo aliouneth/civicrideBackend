@@ -138,6 +138,23 @@ class DriverManagementTest extends TestCase
             ->assertJsonPath('driver.vehicle_make', null);
     }
 
+    public function test_licence_details_remain_optional_for_a_fleet_driver(): void
+    {
+        $this->asScheduler()
+            ->postJson('/api/v1/drivers', $this->driverPayload([
+                'license_number' => null,
+                'license_expiry' => null,
+                'vehicle_make' => null,
+                'vehicle_model' => null,
+                'vehicle_year' => null,
+                'vehicle_color' => null,
+                'vehicle_plate' => null,
+            ]))
+            ->assertCreated()
+            ->assertJsonPath('driver.license_number', null)
+            ->assertJsonPath('driver.vehicle_make', null);
+    }
+
     public function test_platform_admins_must_name_the_target_agency(): void
     {
         $platformAdmin = User::create([

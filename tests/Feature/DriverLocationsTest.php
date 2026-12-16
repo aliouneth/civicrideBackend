@@ -28,6 +28,8 @@ class DriverLocationsTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('data.0.ride_id', $ride->id)
+            ->assertJsonPath('data.0.vehicle_id', null)
+            ->assertJsonPath('data.0.vehicle_label', null)
             ->assertJsonPath('data.0.status', 'en_route')
             ->assertJsonPath('data.0.driver_name', $context['driverUser']->name)
             ->assertJsonPath('data.0.latitude', null);

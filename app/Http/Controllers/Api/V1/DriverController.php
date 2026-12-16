@@ -126,6 +126,7 @@ class DriverController extends Controller
             })
             ->join('driver_profiles as drivers', 'drivers.id', '=', 'assignments.driver_profile_id')
             ->join('users', 'users.id', '=', 'drivers.user_id')
+            ->leftJoin('vehicles', 'vehicles.id', '=', 'assignments.vehicle_id')
             ->leftJoin('driver_locations as locations', function ($join) use ($freshLocation): void {
                 $join->on('locations.driver_profile_id', '=', 'drivers.id')
                     ->on('locations.ride_id', '=', 'rides.id')
@@ -136,6 +137,8 @@ class DriverController extends Controller
             ->select([
                 'drivers.id as driver_id', 'users.name as driver_name', 'rides.id as ride_id',
                 'rides.pickup_address', 'rides.dropoff_address', 'statuses.code as status',
+                'vehicles.id as vehicle_id', 'vehicles.label as vehicle_label', 'vehicles.plate as vehicle_plate',
+                'vehicles.make as vehicle_make', 'vehicles.model as vehicle_model',
                 'locations.latitude', 'locations.longitude', 'locations.accuracy_meters', 'locations.recorded_at',
             ]);
 

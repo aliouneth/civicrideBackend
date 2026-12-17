@@ -3,12 +3,15 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Mail\SupervisorWelcomeMail;
 use App\Models\Tenant;
 use App\Services\RidePriceService;
 use App\Services\SecurityAuditLogger;
 use Illuminate\Http\Request;
 use App\Http\Requests\UpdateTenantRequest;
 use App\Http\Requests\PlatformTenantIndexRequest;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rules\Password;
 
 class PlatformTenantController extends Controller
@@ -79,7 +82,26 @@ class PlatformTenantController extends Controller
 
         SecurityAuditLogger::record('tenant.created', $request, actor: $request->user(), subject: $tenant, context: ['slug' => $tenant->slug]);
 
+        $this->sendSupervisorWelcome($tenant, $supervisor);
+
         return response()->json(['tenant' => $tenant->fresh('settings'), 'supervisor' => $supervisor], 201);
+    }
+
+    private function sendSupervisorWelcome(Tenant $tenant, \App\Models\User $supervisor): void
+    {
+        $loginUrl = rtrim((string) config('app.frontend_url', config('app.url')), '/').'/login';
+
+        try {
+            Mail::to($supervisor->email)->send(new SupervisorWelcomeMail($tenant, $supervisor, $loginUrl));
+        } catch (\Throwable $e) {
+            Log::warning('Supervisor welcome email could not be sent.', [
+                'tenant_id' => $tenant->id,
+                'tenant_slug' => $tenant->slug,
+                'supervisor_id' => $supervisor->id,
+                'email' => $supervisor->email,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     public function update(UpdateTenantRequest $request, Tenant $tenant)

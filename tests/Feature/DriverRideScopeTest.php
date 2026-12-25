@@ -79,7 +79,7 @@ class DriverRideScopeTest extends TestCase
             );
         }
 
-        Sanctum::actingAs($this->driver);
+        $this->actingAsClearedDriver($this->driver);
     }
 
     public function test_today_scope_lists_todays_rides_and_hides_earlier_days(): void
@@ -127,6 +127,7 @@ class DriverRideScopeTest extends TestCase
         // at 06:00 UTC is 01:00 on the 10th in New York but 15:00 on the 10th
         // in Tokyo, so it is "tomorrow" for one driver and "today" for the other.
         $this->travelTo(Carbon::parse('2026-11-10 03:30:00', 'UTC'));
+        $this->actingAsClearedDriver($this->driver);
         $ride = $this->assignRide('assigned', Carbon::parse('2026-11-10 06:00:00', 'UTC'));
 
         $newYork = $this->withHeader('X-Timezone', 'America/New_York')
@@ -143,6 +144,7 @@ class DriverRideScopeTest extends TestCase
         // 03:00 UTC on Nov 1 is still Oct 31 in New York, so a 02:00 UTC ride
         // belongs to October for that driver - not to the UTC November.
         $this->travelTo(Carbon::parse('2026-11-01 03:00:00', 'UTC'));
+        $this->actingAsClearedDriver($this->driver);
         $ride = $this->assignRide('completed', Carbon::parse('2026-11-01 02:00:00', 'UTC'));
 
         $october = $this->withHeader('X-Timezone', 'America/New_York')

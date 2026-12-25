@@ -125,7 +125,7 @@ class RidePricePersistenceTest extends TestCase
             ->assertCreated();
         $this->assertSame(12000, $this->storedPrice($ride));
 
-        Sanctum::actingAs($this->firstDriver->user);
+        $this->actingAsClearedDriver($this->firstDriver->user);
         $this->withHeader('X-Tenant', $this->tenant->slug)
             ->putJson('/api/v1/drivers/me/home', [
                 'home_address' => $this->firstDriver->home_address,

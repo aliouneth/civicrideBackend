@@ -197,7 +197,7 @@ class RoundtripAssignmentTest extends TestCase
 
     private function asDriver(): static
     {
-        Sanctum::actingAs($this->driverUser);
+        $this->actingAsClearedDriver($this->driverUser);
 
         return $this->withHeader('X-Tenant', $this->tenant->slug);
     }

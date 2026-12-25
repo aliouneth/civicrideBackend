@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\DriverController;
+use App\Http\Controllers\Api\V1\DriverSafetyController;
 use App\Http\Controllers\Api\V1\MessageController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PlatformCancellationReasonController;
@@ -17,14 +18,27 @@ use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\VehicleController;
 use App\Http\Middleware\BlockUntilPasswordChanged;
 use App\Http\Middleware\RequirePlatformAdmin;
+use App\Http\Middleware\RequireSafetyClearance;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\Rules\Password;
+
+/**
+ * Safety endpoints stay reachable while a driver is locked out so they can
+ * fetch their status, upload resolution proof, and complete the daily check.
+ */
+$safetyRoutes = function (): void {
+    Route::prefix('driver')->group(function () {
+        Route::get('safety-status', [DriverSafetyController::class, 'status']);
+        Route::post('safety-inspection', [DriverSafetyController::class, 'inspection']);
+        Route::post('resolve-defects', [DriverSafetyController::class, 'resolveDefects']);
+    });
+};
 
 /**
  * Tenant-scoped API. ResolveTenant binds the agency from X-Tenant (or the
  * subdomain); platform admins send X-Tenant: "" and operate on all tenants.
  */
-Route::prefix('v1')->middleware(['tenant'])->group(function () {
+Route::prefix('v1')->middleware(['tenant'])->group(function () use ($safetyRoutes) {
     // Brute-force protection (HIPAA §164.312(d), SOC 2 CC6.1): per-email and
     // per-IP limits defined in AppServiceProvider.
     Route::post('auth/register', [AuthController::class, 'register'])->middleware('throttle:auth');
@@ -51,10 +65,13 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         ])->values());
     });
 
-    Route::middleware(['auth:sanctum', BlockUntilPasswordChanged::class])->group(function () {
-        Route::post('auth/logout', [AuthController::class, 'logout']);
-        Route::get('auth/me', [AuthController::class, 'me']);
-        Route::post('auth/change-password', [AuthController::class, 'changePassword']);
+    Route::middleware(['auth:sanctum', BlockUntilPasswordChanged::class, RequireSafetyClearance::class])->group(function () use ($safetyRoutes) {
+        Route::post('auth/logout', [AuthController::class, 'logout'])->withoutMiddleware(RequireSafetyClearance::class);
+        Route::get('auth/me', [AuthController::class, 'me'])->withoutMiddleware(RequireSafetyClearance::class);
+        Route::post('auth/change-password', [AuthController::class, 'changePassword'])->withoutMiddleware(RequireSafetyClearance::class);
+
+        // Daily pre-trip safety check (exempt from the clearance gate above).
+        Route::withoutMiddleware(RequireSafetyClearance::class)->group($safetyRoutes);
 
         // Rides, dispatch board, assignment, lifecycle
         Route::get('rides', [RideController::class, 'index']);
@@ -161,6 +178,9 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         Route::post('messages/{message}/read', [MessageController::class, 'markRead']);
     });
 });
+
+// Alias for clients calling the spec's /api/driver/* paths directly.
+Route::middleware(['tenant', 'auth:sanctum', BlockUntilPasswordChanged::class])->group($safetyRoutes);
 
 // Platform administration — no tenant resolution, platform admins only.
 Route::prefix('v1')->middleware(['auth:sanctum', RequirePlatformAdmin::class, BlockUntilPasswordChanged::class])->group(function () {

@@ -129,7 +129,7 @@ class DriverAttestationReportTest extends TestCase
             'attested_at' => now(),
         ]);
 
-        Sanctum::actingAs($this->driver);
+        $this->actingAsClearedDriver($this->driver);
 
         $response = $this->getJson("/api/v1/drivers/report?month={$month}")
             ->assertOk()

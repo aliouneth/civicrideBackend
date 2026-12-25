@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\DriverSafetyService;
 use App\Services\SecurityAuditLogger;
+use App\Support\UserTimezone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
@@ -87,6 +89,7 @@ class AuthController extends Controller
             'user' => $user,
             'token' => $this->issueToken($user),
             'onboarding_status' => $user->driverProfile?->onboarding_status ?? 'applied',
+            'safety_status' => app(DriverSafetyService::class)->statusFor($user, UserTimezone::fromRequest($request)),
         ], 201);
     }
 
@@ -140,6 +143,7 @@ class AuthController extends Controller
             // True when a platform administrator forced a password reset: the
             // client must route to /password/change instead of the app home.
             'must_change_password' => (bool) $user->must_change_password,
+            'safety_status' => app(DriverSafetyService::class)->statusFor($user, UserTimezone::fromRequest($request)),
         ]);
     }
 
@@ -193,7 +197,11 @@ class AuthController extends Controller
 
     public function me(Request $request)
     {
-        return response()->json($request->user()->load(['role', 'tenant', 'driverProfile.availability', 'driverProfile.documents', 'driverProfile.defaultVehicle']));
+        $user = $request->user()->load(['role', 'tenant', 'driverProfile.availability', 'driverProfile.documents', 'driverProfile.defaultVehicle']);
+
+        return response()->json(array_merge($user->toArray(), [
+            'safety_status' => app(DriverSafetyService::class)->statusFor($user, UserTimezone::fromRequest($request)),
+        ]));
     }
 
     /** Token ability = role name, so stateless gates can read it without a DB hit. */

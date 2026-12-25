@@ -185,7 +185,7 @@ class CancelRideWithReturnTest extends TestCase
 
     private function asDriver(): static
     {
-        Sanctum::actingAs($this->driver);
+        $this->actingAsClearedDriver($this->driver);
 
         return $this->withHeader('X-Tenant', $this->tenant->slug);
     }

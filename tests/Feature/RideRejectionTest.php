@@ -162,7 +162,7 @@ class RideRejectionTest extends TestCase
 
     private function asDriver(User $driver): static
     {
-        Sanctum::actingAs($driver);
+        $this->actingAsClearedDriver($driver);
 
         return $this->withHeader('X-Tenant', $this->tenant->slug);
     }

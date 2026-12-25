@@ -385,4 +385,22 @@ class RideController extends Controller
 
         return response()->json($updated);
     }
+
+    /**
+     * Consolidate a ride's claimed mileage (agency correction of driver-reported value).
+     */
+    public function updateMileage(Request $request, Ride $ride)
+    {
+        if (! $request->user()->canDo('rides.update')) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        $data = $request->validate([
+            'mileage_claimed' => ['required', 'numeric', 'min:0', 'max:9999.9'],
+        ]);
+
+        $ride->update(['mileage_claimed' => round((float) $data['mileage_claimed'], 1)]);
+
+        return response()->json($ride->fresh(['status']));
+    }
 }

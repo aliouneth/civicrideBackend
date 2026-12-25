@@ -66,6 +66,7 @@ Route::prefix('v1')->middleware(['tenant'])->group(function () {
         Route::get('rides/support-submissions', [RideController::class, 'supportSubmissions']);
         Route::get('rides/{ride}', [RideController::class, 'show']);
         Route::patch('rides/{ride}', [RideController::class, 'update']);
+        Route::patch('rides/{ride}/mileage', [RideController::class, 'updateMileage']);
         Route::post('rides/{ride}/transition', [RideController::class, 'transition']);
         Route::post('rides/{ride}/assign', [RideAssignmentController::class, 'store']);
         Route::delete('rides/{ride}/assign', [RideAssignmentController::class, 'destroy']);

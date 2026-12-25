@@ -149,12 +149,17 @@ final class DriverSafetyService
             ]);
         }
 
+        // security_events.subject_id is an integer column, while safety
+        // inspections use UUID primary keys; keep the UUID in context.
         SecurityAuditLogger::record(
             $failed ? 'safety.inspection_failed' : 'safety.inspection_passed',
             $request,
             actor: $user,
-            subject: $inspection,
-            context: ['defects' => count($failures), 'vehicle_id' => $vehicleId],
+            context: [
+                'inspection_id' => $inspection->id,
+                'defects' => count($failures),
+                'vehicle_id' => $vehicleId,
+            ],
         );
 
         if ($failed) {
@@ -248,7 +253,11 @@ final class DriverSafetyService
                 'resolved_at' => Carbon::now(),
             ]);
 
-            SecurityAuditLogger::record('safety.defect_resolved', $request, actor: $user, subject: $defect);
+            SecurityAuditLogger::record('safety.defect_resolved', $request, actor: $user, context: [
+                'defect_id' => $defect->id,
+                'inspection_id' => $defect->inspection_id,
+                'question_id' => $defect->question_id,
+            ]);
             $resolved[] = $this->formatDefect($defect->fresh());
         }
 

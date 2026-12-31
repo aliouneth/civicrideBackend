@@ -23,8 +23,10 @@ class TransitionRideRequest extends FormRequest
             return $user->canDo('rides.review_submissions');
         }
 
-        // Drivers execute rides; schedulers/admins may cancel.
-        return $user->canDo('rides.execute') || $user->canDo('rides.cancel');
+        // Drivers execute rides; dispatch roles may cancel or close out trips.
+        return $user->canDo('rides.execute')
+            || $user->canDo('rides.cancel')
+            || $user->canDo('rides.complete');
     }
 
     public function rules(): array

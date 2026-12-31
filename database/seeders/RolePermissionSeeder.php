@@ -30,6 +30,9 @@ class RolePermissionSeeder extends Seeder
         'rides.self_assign'  => ['driver'], // additionally gated by tenant setting
         'rides.execute'      => ['driver'],
         'rides.cancel'       => ['supervisor', 'admin', 'scheduler'],
+        // Agency staff may close out trips a driver finished while unable to
+        // use the system (e.g. outage), skipping the driver lifecycle steps.
+        'rides.complete'     => ['supervisor', 'admin', 'scheduler'],
         'rides.series'       => ['supervisor', 'admin', 'scheduler'], // browse/rename/shift a recurring series
         'messages.send'      => ['supervisor', 'admin', 'scheduler', 'driver'],
         'reports.view'       => ['supervisor', 'admin', 'scheduler'],

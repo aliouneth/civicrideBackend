@@ -31,6 +31,19 @@ class RideTransitionService
     ];
 
     /**
+     * Active statuses from which agency staff may close a trip directly as
+     * completed when the driver could not use the system. Unreviewed support
+     * submissions are deliberately absent.
+     */
+    private const AGENCY_COMPLETABLE_FROM = [
+        'pending',
+        'assigned',
+        'en_route',
+        'at_pickup',
+        'transporting',
+    ];
+
+    /**
      * Execute a transition. When a driver cancels a ride with a split return
      * leg, both halves are closed in one transaction so no active return ride
      * is left behind.
@@ -102,8 +115,14 @@ class RideTransitionService
     {
         $fromCode = $locked->status->code;
 
-        $this->assertTransitionAllowed($fromCode, $toCode);
+        $this->assertTransitionAllowed($fromCode, $toCode, $actor);
         $this->assertCanStart($locked, $toCode, $actor, $timezone);
+
+        // A jump straight to completed (driver couldn't advance the ride) is an
+        // agency offline completion; record that on the immutable audit row.
+        if ($toCode === 'completed' && $fromCode !== 'at_destination') {
+            $metadata['completed_offline'] = true;
+        }
 
         // "unassigned" is a board action, not a lifecycle status: the ride
         // returns to `pending` (awaiting a driver) and the assignment row is
@@ -183,9 +202,19 @@ class RideTransitionService
         }
     }
 
-    private function assertTransitionAllowed(string $from, string $to): void
+    private function assertTransitionAllowed(string $from, string $to, User $actor): void
     {
-        if (! in_array($to, self::ALLOWED[$from] ?? [], true)) {
+        if (in_array($to, self::ALLOWED[$from] ?? [], true)) {
+            return;
+        }
+
+        // Agency staff with the completion permission may mark an active trip
+        // completed at any point when the driver had no system access.
+        $agencyCompletion = $to === 'completed'
+            && in_array($from, self::AGENCY_COMPLETABLE_FROM, true)
+            && $actor->canDo('rides.complete');
+
+        if (! $agencyCompletion) {
             throw ValidationException::withMessages([
                 'to_code' => ["Transition {$from} → {$to} is not allowed."],
             ]);

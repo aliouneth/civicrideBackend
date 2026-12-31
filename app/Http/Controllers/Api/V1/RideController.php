@@ -361,6 +361,14 @@ class RideController extends Controller
             }
         }
 
+        // Closing out a trip requires driver execution rights (normal lifecycle
+        // completion) or the agency completion permission (offline trips).
+        if (($data['to_code'] ?? null) === 'completed'
+            && ! $request->user()->canDo('rides.execute')
+            && ! $request->user()->canDo('rides.complete')) {
+            return response()->json(['message' => 'You may not complete rides.'], 403);
+        }
+
         // Rejecting an assignment is a driver action: only the currently assigned
         // driver may release the ride back to the dispatch board as unassigned.
         if (($data['to_code'] ?? null) === 'unassigned') {
